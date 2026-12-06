@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Admin · Anonymous Chat</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/theme.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/admin"><img src="/favicon.svg" alt="" width="26" height="26"><span>Anonymous<b>Chat</b> · Admin</span></a>
+    <nav class="tabs" id="tabs" hidden>
+      <button data-tab="overview" class="active">Overview</button>
+      <button data-tab="reports">Reports <span id="reportCount" class="badge"></span></button>
+      <button data-tab="bans">Bans</button>
+      <button data-tab="feedback">Feedback</button>
+      <button id="logout" class="ghost">Log out</button>
+    </nav>
+  </header>
+
+  <main class="admin">
+    <form id="login" class="card login">
+      <h2>Moderator login</h2>
+      <input id="token" type="password" placeholder="Admin token" autocomplete="current-password" required>
+      <button class="btn btn-primary">Log in</button>
+      <p id="loginError" class="error hidden">Wrong token.</p>
+    </form>
+
+    <section id="overview" class="tab hidden">
+      <div class="kpis" id="kpis"></div>
+      <h3>Last 14 days</h3>
+      <table class="grid"><thead><tr><th>Date</th><th>Visitors</th><th>Searches</th><th>Chats</th><th>Messages</th><th>Reports</th><th>Bans</th></tr></thead><tbody id="days"></tbody></table>
+    </section>
+
+    <section id="reports" class="tab hidden">
+      <p class="muted">High-priority reports (underage, illegal, many reporters) are listed first. Underage/CSAM reports must be escalated per the runbook.</p>
+      <div id="reportList"></div>
+    </section>
+
+    <section id="bans" class="tab hidden">
+      <table class="grid"><thead><tr><th>IP hash</th><th>Reason</th><th>Source</th><th>Since</th><th>Until</th><th></th></tr></thead><tbody id="banList"></tbody></table>
+    </section>
+
+    <section id="feedback" class="tab hidden">
+      <div id="feedbackList"></div>
+    </section>
+  </main>
+  <div id="toasts" class="toasts"></div>
+  <script src="/admin.js" type="module"></script>
+</body>
+</html>

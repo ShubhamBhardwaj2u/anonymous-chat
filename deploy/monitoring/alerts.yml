@@ -1,0 +1,37 @@
+groups:
+  - name: anonchat
+    rules:
+      - alert: AppDown
+        expr: up{job="app"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "App instance {{ $labels.instance }} is down" }
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "Redis is down: every chat is broken" }
+      - alert: RedisMemoryHigh
+        expr: redis_memory_used_bytes / redis_memory_max_bytes > 0.8
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Redis memory above 80% of maxmemory" }
+      - alert: DiskAlmostFull
+        expr: (node_filesystem_avail_bytes{mountpoint="/host"} / node_filesystem_size_bytes{mountpoint="/host"}) < 0.15
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Less than 15% disk left" }
+      - alert: HighCPU
+        expr: 1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.85
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "CPU above 85% for 15m: time to scale up" }
+      - alert: ReportSpike
+        expr: sum(increase(chat_reports_total[15m])) > 50
+        labels: { severity: warning }
+        annotations: { summary: "Unusual number of reports: possible spam/bot wave" }
+      - alert: SlowMatching
+        expr: histogram_quantile(0.9, sum(rate(chat_match_wait_seconds_bucket[10m])) by (le)) > 60
+        for: 15m
+        labels: { severity: info }
+        annotations: { summary: "90% of users wait over 60s for a match" }

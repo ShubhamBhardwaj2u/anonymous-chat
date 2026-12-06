@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Anonymous Chat · Talk to strangers</title>
+  <meta name="description" content="Anonymous one-on-one text chat with strangers. No sign-up, no history, 18+ only.">
+  <meta name="theme-color" content="#0f1115">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/theme.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Home">
+      <img src="/favicon.svg" alt="" width="26" height="26">
+      <span>Anonymous<b>Chat</b></span>
+    </a>
+    <div class="topbar-right">
+      <span class="online" title="People online now"><i class="dot"></i><span id="onlineCount">–</span> online</span>
+      <button class="icon-btn" id="soundBtn" aria-label="Toggle sounds" title="Sounds">🔔</button>
+      <button class="icon-btn" id="themeBtn" aria-label="Toggle theme" title="Theme">🌓</button>
+    </div>
+  </header>
+
+  <!-- ============================== HOME ============================== -->
+  <main id="home" class="view home">
+    <section class="hero">
+      <h1>Talk to someone new.<br><span class="accent">Right now.</span></h1>
+      <p class="lead">One-on-one anonymous text chat. No account, no history, nothing stored. Skip anytime.</p>
+
+      <div class="card start-card">
+        <label for="interestInput" class="label">Add interests <span class="muted">(optional – match with people who like the same things)</span></label>
+        <div class="tag-input" id="tagBox">
+          <div id="tagList" class="tags"></div>
+          <input id="interestInput" type="text" maxlength="24" placeholder="music, gaming, movies…" autocomplete="off" enterkeyhint="done">
+        </div>
+        <button id="startBtn" class="btn btn-primary btn-lg">Start chatting</button>
+        <p class="tiny muted">By starting, you confirm you are 18+ and agree to the <a href="/terms">Terms</a> and <a href="/guidelines">Community Guidelines</a>.</p>
+      </div>
+
+      <ul class="features">
+        <li><b>🔒 Private</b><span>Messages aren't saved. Close the tab and they're gone.</span></li>
+        <li><b>🎯 Interests</b><span>Get matched with people who share your interests.</span></li>
+        <li><b>🛡️ Moderated</b><span>Report people who break the rules. Repeat offenders are banned.</span></li>
+      </ul>
+    </section>
+  </main>
+
+  <!-- ============================== CHAT ============================== -->
+  <main id="chat" class="view chat hidden" aria-live="polite">
+    <div class="chat-status">
+      <span id="statusText">Looking for someone…</span>
+      <button id="reportBtn" class="link-btn danger hidden" title="Report this stranger">⚑ Report</button>
+    </div>
+    <div id="messages" class="messages" role="log" aria-label="Conversation"></div>
+    <div id="typing" class="typing hidden"><span></span><span></span><span></span> Stranger is typing</div>
+    <form id="composer" class="composer">
+      <button type="button" id="skipBtn" class="btn btn-skip" title="Esc">Skip<kbd>Esc</kbd></button>
+      <textarea id="input" rows="1" placeholder="Type a message…" maxlength="1000" disabled enterkeyhint="send" aria-label="Message"></textarea>
+      <button type="submit" id="sendBtn" class="btn btn-primary btn-send" disabled aria-label="Send">➤</button>
+    </form>
+  </main>
+
+  <!-- ============================== BANNED ============================== -->
+  <main id="banned" class="view hidden">
+    <section class="hero">
+      <div class="card center">
+        <h2>⛔ You can't chat right now</h2>
+        <p id="banText" class="lead">Your access has been restricted because other users reported you.</p>
+        <p class="muted">If you think this is a mistake, <button class="link-btn" data-open="feedbackModal" data-kind="appeal">send an appeal</button>.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer" id="footer">
+    <a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/guidelines">Guidelines</a>
+    <button class="link-btn" data-open="feedbackModal" data-kind="idea">Feedback</button>
+  </footer>
+
+  <!-- ============================== MODALS ============================== -->
+  <dialog id="ageModal" class="modal">
+    <form method="dialog" id="ageForm">
+      <h2>Before you start</h2>
+      <ul class="rules">
+        <li>You must be <b>18 or older</b>.</li>
+        <li>No sharing of anyone's personal information.</li>
+        <li>No harassment, hate, spam, or anything illegal.</li>
+        <li>Never share content involving minors. It is reported to authorities.</li>
+        <li>Strangers can lie. Don't share your real name, address or socials.</li>
+      </ul>
+      <label class="check"><input type="checkbox" id="ageCheck" required><span>I am 18+ and agree to the <a href="/terms" target="_blank">Terms</a>, <a href="/privacy" target="_blank">Privacy Policy</a> and <a href="/guidelines" target="_blank">Guidelines</a>.</span></label>
+      <div id="turnstile" class="turnstile"></div>
+      <p id="ageError" class="error hidden"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn btn-primary" id="ageContinue">Continue</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="reportModal" class="modal">
+    <form method="dialog" id="reportForm">
+      <h2>Report stranger</h2>
+      <p class="muted">The chat ends immediately and you won't be matched with them again. The last messages of the chat are sent to our moderators as evidence.</p>
+      <div class="reasons">
+        <label><input type="radio" name="reason" value="spam" required> Spam / bot / advertising</label>
+        <label><input type="radio" name="reason" value="harassment"> Harassment or bullying</label>
+        <label><input type="radio" name="reason" value="sexual"> Unwanted sexual content</label>
+        <label><input type="radio" name="reason" value="hate"> Hate speech</label>
+        <label><input type="radio" name="reason" value="underage"> Appears to be under 18</label>
+        <label><input type="radio" name="reason" value="illegal"> Illegal content or threats</label>
+        <label><input type="radio" name="reason" value="other"> Something else</label>
+      </div>
+      <textarea id="reportDetails" maxlength="500" rows="2" placeholder="Anything else we should know? (optional)"></textarea>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn btn-danger">Report</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="feedbackModal" class="modal">
+    <form method="dialog" id="feedbackForm">
+      <h2>Send feedback</h2>
+      <select id="feedbackKind" aria-label="Type">
+        <option value="idea">💡 Idea</option>
+        <option value="bug">🐞 Bug</option>
+        <option value="appeal">⚖️ Ban appeal</option>
+        <option value="other">💬 Other</option>
+      </select>
+      <textarea id="feedbackText" minlength="3" maxlength="2000" rows="5" required placeholder="What's on your mind?"></textarea>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn btn-primary">Send</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="assertive"></div>
+
+  <script src="/socket.io/socket.io.min.js"></script>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

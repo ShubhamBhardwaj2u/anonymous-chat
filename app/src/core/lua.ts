@@ -1,0 +1,150 @@
+/**
+ * Lua scripts run atomically inside Redis. This is what makes matchmaking
+ * correct when several app instances serve users at the same time: two
+ * instances can never both grab the same waiting stranger.
+ *
+ * Key layout (P = REDIS_PREFIX):
+ *   P sess:<sid>         HASH  state, ip, tags, partner, chat, since, last, searchStart
+ *   P q:all              ZSET  sockets open to random matching (score = enqueue time)
+ *   P q:t:<tag>          ZSET  sockets waiting on an interest tag
+ *   P blk:<ipA>|<ipB>    STR   these two users must not be matched again (after a report)
+ *   P chat:<id>          HASH  a, b, ipA, ipB, start, end
+ *   P tx:<id>            LIST  short rolling transcript, kept only so it can be reported
+ *   P lastchat:<sid>     STR   chat id of the socket's previous chat (report-after-skip)
+ *
+ * Scripts touch keys they compute themselves, so they need a single Redis
+ * node (or Redis Cluster with hash tags). That is the right trade-off until
+ * well past 100k concurrent users.
+ */
+
+const COMMON = `
+local P = ARGV[1]
+local function isBlocked(a, b)
+  if not a or not b then return false end
+  if a > b then a, b = b, a end
+  return redis.call('EXISTS', P .. 'blk:' .. a .. '|' .. b) == 1
+end
+local function split(s)
+  local out = {}
+  if s and s ~= '' then
+    for t in string.gmatch(s, '[^,]+') do out[#out + 1] = t end
+  end
+  return out
+end
+local function dequeue(id, tagstr)
+  redis.call('ZREM', P .. 'q:all', id)
+  for _, t in ipairs(split(tagstr)) do redis.call('ZREM', P .. 'q:t:' .. t, id) end
+end
+`;
+
+/**
+ * ARGV: prefix, sid, now, mode('start'|'retry'), allowRandom, allowSameIp, chatId, tagsCsv
+ * Returns: {'invalid'} | {'queued'} | {'matched', partnerSid, commonTagsCsv}
+ */
+export const SEARCH = `${COMMON}
+local sid = ARGV[2]
+local now = tonumber(ARGV[3])
+local mode = ARGV[4]
+local allowRandom = ARGV[5] == '1'
+local sameIp = ARGV[6] == '1'
+local chatId = ARGV[7]
+local tagsCsv = ARGV[8]
+local tags = split(tagsCsv)
+local skey = P .. 'sess:' .. sid
+
+local me = redis.call('HMGET', skey, 'state', 'ip', 'last')
+if mode == 'start' then
+  if me[1] ~= 'IDLE' then return {'invalid'} end
+  redis.call('HSET', skey, 'state', 'SEARCHING', 'tags', tagsCsv, 'searchStart', now)
+elseif me[1] ~= 'SEARCHING' then
+  return {'invalid'}
+end
+local myIp = me[2]
+local myLast = me[3]
+
+local fallback = nil
+local function try(qkey)
+  local cands = redis.call('ZRANGE', qkey, 0, 99)
+  for _, c in ipairs(cands) do
+    if c ~= sid then
+      local o = redis.call('HMGET', P .. 'sess:' .. c, 'state', 'ip', 'last', 'tags')
+      if o[1] ~= 'SEARCHING' then
+        redis.call('ZREM', qkey, c) -- stale entry (disconnected / already matched)
+      elseif (sameIp or o[2] ~= myIp) and not isBlocked(myIp, o[2]) then
+        if c == myLast or o[3] == sid then
+          -- Avoid instantly re-pairing the same two people, unless nobody else is around.
+          if not fallback then fallback = {c, o[2], o[4]} end
+        else
+          return {c, o[2], o[4]}
+        end
+      end
+    end
+  end
+  return nil
+end
+
+local found = nil
+for _, t in ipairs(tags) do
+  found = try(P .. 'q:t:' .. t)
+  if found then break end
+end
+if not found and allowRandom then found = try(P .. 'q:all') end
+if not found then found = fallback end
+
+if not found then
+  for _, t in ipairs(tags) do redis.call('ZADD', P .. 'q:t:' .. t, 'NX', now, sid) end
+  if allowRandom then redis.call('ZADD', P .. 'q:all', 'NX', now, sid) end
+  return {'queued'}
+end
+
+local partner, pIp, pTags = found[1], found[2], found[3]
+dequeue(partner, pTags)
+dequeue(sid, tagsCsv)
+
+local common = {}
+local mine = {}
+for _, t in ipairs(tags) do mine[t] = true end
+for _, t in ipairs(split(pTags)) do if mine[t] then common[#common + 1] = t end end
+
+redis.call('HSET', skey, 'state', 'CONNECTED', 'partner', partner, 'chat', chatId, 'since', now)
+redis.call('HSET', P .. 'sess:' .. partner, 'state', 'CONNECTED', 'partner', sid, 'chat', chatId, 'since', now)
+redis.call('HSET', P .. 'chat:' .. chatId, 'a', sid, 'b', partner, 'ipA', myIp, 'ipB', pIp, 'start', now)
+redis.call('EXPIRE', P .. 'chat:' .. chatId, 86400)
+return {'matched', partner, table.concat(common, ',')}
+`;
+
+/**
+ * Leave whatever the socket is doing (search or chat) and go IDLE.
+ * ARGV: prefix, sid, now, transcriptTtlSeconds
+ * Returns: {'none'} | {'idle', wasSearching(0/1), searchStart} | {'ended', partner, chatId, since}
+ */
+export const LEAVE = `${COMMON}
+local sid = ARGV[2]
+local now = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[4])
+local skey = P .. 'sess:' .. sid
+local s = redis.call('HMGET', skey, 'state', 'partner', 'chat', 'tags', 'since', 'searchStart')
+if not s[1] then return {'none'} end
+dequeue(sid, s[4])
+
+if s[1] == 'CONNECTED' and s[2] then
+  local partner, chat = s[2], s[3]
+  redis.call('HSET', skey, 'state', 'IDLE', 'last', partner)
+  redis.call('HDEL', skey, 'partner', 'chat')
+  redis.call('SET', P .. 'lastchat:' .. sid, chat, 'EX', ttl)
+  local pkey = P .. 'sess:' .. partner
+  if redis.call('HGET', pkey, 'partner') == sid then
+    redis.call('HSET', pkey, 'state', 'IDLE', 'last', sid)
+    redis.call('HDEL', pkey, 'partner', 'chat')
+    redis.call('SET', P .. 'lastchat:' .. partner, chat, 'EX', ttl)
+  end
+  redis.call('HSET', P .. 'chat:' .. chat, 'end', now)
+  redis.call('EXPIRE', P .. 'chat:' .. chat, ttl)
+  redis.call('EXPIRE', P .. 'tx:' .. chat, ttl)
+  return {'ended', partner, chat, s[5] or '0'}
+end
+
+local wasSearching = s[1] == 'SEARCHING' and '1' or '0'
+redis.call('HSET', skey, 'state', 'IDLE')
+return {'idle', wasSearching, s[6] or '0'}
+`;

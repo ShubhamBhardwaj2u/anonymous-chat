@@ -1,0 +1,76 @@
+#cloud-config
+# Provider-agnostic server bootstrap. Used by every Terraform target
+# (azure/, hetzner/, ...), which is what makes moving clouds a non-event.
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - ufw
+  - fail2ban
+  - unattended-upgrades
+  - rclone
+
+swap:
+  filename: /swapfile
+  size: 2G
+
+users:
+  - default
+%{ if create_admin_user ~}
+  - name: ${admin_username}
+    gecos: Server admin
+    shell: /bin/bash
+    groups: [sudo]
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${admin_ssh_public_key}
+%{ endif ~}
+  - name: deploy
+    gecos: CI/CD deploy user
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${deploy_ssh_public_key}
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/90-hardening.conf
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      MaxAuthTries 3
+  - path: /etc/docker/daemon.json
+    content: |
+      { "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "5" }, "live-restore": true }
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+  - path: /etc/cron.d/anonchat-backup
+    content: |
+      17 3 * * * deploy cd /opt/anonchat && ./scripts/backup.sh >> /opt/anonchat/backups/backup.log 2>&1
+  - path: /etc/sysctl.d/90-anonchat.conf
+    content: |
+      # Many long-lived WebSocket connections
+      net.core.somaxconn = 4096
+      fs.file-max = 200000
+      vm.overcommit_memory = 1
+
+runcmd:
+  - sysctl --system
+  - curl -fsSL https://get.docker.com | sh
+  - usermod -aG docker deploy
+%{ if create_admin_user ~}
+  - usermod -aG docker ${admin_username}
+%{ endif ~}
+  - mkdir -p /opt/anonchat/backups && chown -R deploy:deploy /opt/anonchat
+  - ufw default deny incoming
+  - ufw allow 22/tcp
+  - ufw allow 80/tcp
+  - ufw allow 443/tcp
+  - ufw allow 443/udp
+  - ufw --force enable
+  - systemctl enable --now fail2ban
+  - systemctl restart ssh || systemctl restart sshd

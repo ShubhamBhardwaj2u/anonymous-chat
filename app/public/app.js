@@ -1,0 +1,541 @@
+/* global io, turnstile */
+// Anonymous Chat – client. Plain ES modules, no build step.
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  home: $('home'), chat: $('chat'), banned: $('banned'),
+  online: $('onlineCount'), status: $('statusText'), messages: $('messages'), typing: $('typing'),
+  input: $('input'), send: $('sendBtn'), skip: $('skipBtn'), report: $('reportBtn'), composer: $('composer'),
+  tagList: $('tagList'), tagBox: $('tagBox'), interest: $('interestInput'), start: $('startBtn'),
+  ageModal: $('ageModal'), ageForm: $('ageForm'), ageCheck: $('ageCheck'), ageError: $('ageError'),
+  reportModal: $('reportModal'), reportForm: $('reportForm'), reportDetails: $('reportDetails'),
+  feedbackModal: $('feedbackModal'), feedbackForm: $('feedbackForm'), feedbackText: $('feedbackText'), feedbackKind: $('feedbackKind'),
+  banText: $('banText'), toasts: $('toasts'), sound: $('soundBtn'), theme: $('themeBtn'),
+};
+
+const ERRORS = {
+  rate_limited: 'Slow down a little.',
+  not_connected: 'Not delivered: the chat has ended.',
+  too_long: 'Message is too long.',
+  link: 'Links are blocked at the start of a chat (anti-spam). Try again in a bit.',
+  duplicate: 'Please don\'t repeat the same message.',
+  blocked_term: 'This message breaks the rules and was not sent.',
+  empty: 'Empty message.',
+  server_error: 'Something went wrong. Please try again.',
+};
+
+// --------------------------------------------------------------------- state
+const store = {
+  get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } },
+};
+
+let config = { turnstileSiteKey: '', maxMessageLength: 1000 };
+let socket = null;
+let pass = null; // { token, exp }
+/** 'idle' | 'searching' | 'chatting' | 'ended' */
+let phase = 'idle';
+let interests = store.get('interests', []);
+let soundOn = store.get('sound', true);
+let skipConfirm = false;
+let skipTimer = null;
+let typingSent = false;
+let typingStop = null;
+let typingHide = null;
+let unread = 0;
+let reportTarget = 'current';
+let canReportPrevious = false;
+let resumeOnReconnect = false;
+
+// --------------------------------------------------------------------- utils
+function toast(text, ms = 3500) {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.textContent = text;
+  els.toasts.append(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+function fmtTime(ts) {
+  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function scrollDown(force = false) {
+  const m = els.messages;
+  const nearBottom = m.scrollHeight - m.scrollTop - m.clientHeight < 140;
+  if (force || nearBottom) m.scrollTop = m.scrollHeight;
+}
+
+function addMessage(text, who, ts = Date.now()) {
+  const d = document.createElement('div');
+  d.className = `msg ${who}`;
+  d.textContent = text; // textContent: never interpret stranger input as HTML
+  const time = document.createElement('time');
+  time.textContent = fmtTime(ts);
+  d.append(time);
+  els.messages.append(d);
+  scrollDown(who === 'me');
+  return d;
+}
+
+/** System line. `parts` may include strings and DOM nodes. */
+function sys(parts, { strong = false, actions = [] } = {}) {
+  const d = document.createElement('div');
+  d.className = `sys${strong ? ' strong' : ''}`;
+  for (const p of [].concat(parts)) d.append(p);
+  if (actions.length) {
+    const a = document.createElement('div');
+    a.className = 'actions';
+    for (const { label, cls = 'btn', onClick } of actions) {
+      const b = document.createElement('button');
+      b.className = cls;
+      b.type = 'button';
+      b.textContent = label;
+      b.addEventListener('click', onClick);
+      a.append(b);
+    }
+    d.append(a);
+  }
+  els.messages.append(d);
+  scrollDown(true);
+  return d;
+}
+
+function chip(text) {
+  const s = document.createElement('span');
+  s.className = 'chip';
+  s.textContent = text;
+  return s;
+}
+
+let audioCtx;
+function beep(freq = 660) {
+  if (!soundOn) return;
+  try {
+    audioCtx ??= new AudioContext();
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.08, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.18);
+    o.connect(g).connect(audioCtx.destination);
+    o.start();
+    o.stop(audioCtx.currentTime + 0.2);
+  } catch { /* audio not allowed yet */ }
+}
+
+function setUnread(n) {
+  unread = n;
+  document.title = n ? `(${n}) New message · Anonymous Chat` : 'Anonymous Chat · Talk to strangers';
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setUnread(0); });
+
+// --------------------------------------------------------------------- views
+function show(view) {
+  for (const v of ['home', 'chat', 'banned']) els[v].classList.toggle('hidden', v !== view);
+  document.body.classList.toggle('in-chat', view === 'chat');
+}
+
+function setPhase(p) {
+  phase = p;
+  const chatting = p === 'chatting';
+  els.input.disabled = !chatting;
+  els.send.disabled = !chatting || !els.input.value.trim();
+  els.report.classList.toggle('hidden', !chatting);
+  resetSkip();
+  if (!chatting) hideTyping();
+  if (p === 'searching') {
+    els.status.replaceChildren(Object.assign(document.createElement('span'), { className: 'spinner' }),
+      interests.length ? `Looking for someone who likes ${interests.join(', ')}…` : 'Looking for someone…');
+  } else if (p === 'chatting') {
+    els.status.textContent = 'Connected to a stranger';
+  } else if (p === 'ended') {
+    els.status.textContent = 'Chat ended';
+  }
+}
+
+function resetSkip() {
+  clearTimeout(skipTimer);
+  skipConfirm = false;
+  const b = els.skip;
+  b.classList.remove('confirm', 'new');
+  if (phase === 'chatting') b.innerHTML = 'Skip<kbd>Esc</kbd>';
+  else if (phase === 'searching') b.innerHTML = 'Stop<kbd>Esc</kbd>';
+  else { b.innerHTML = 'New<kbd>Esc</kbd>'; b.classList.add('new'); }
+}
+
+// ------------------------------------------------------------------ interests
+function renderTags() {
+  els.tagList.replaceChildren(...interests.map((t) => {
+    const s = document.createElement('span');
+    s.className = 'tag';
+    s.textContent = t;
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.setAttribute('aria-label', `Remove ${t}`);
+    x.textContent = '×';
+    x.addEventListener('click', () => { interests = interests.filter((i) => i !== t); store.set('interests', interests); renderTags(); });
+    s.append(x);
+    return s;
+  }));
+  els.interest.placeholder = interests.length >= 5 ? 'Max 5 interests' : interests.length ? 'Add more…' : 'music, gaming, movies…';
+  els.interest.disabled = interests.length >= 5;
+}
+
+function addTag(raw) {
+  const t = raw.toLowerCase().replace(/[^\p{L}\p{N} -]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 24);
+  if (t && !interests.includes(t) && interests.length < 5) {
+    interests.push(t);
+    store.set('interests', interests);
+    renderTags();
+  }
+}
+
+els.tagBox.addEventListener('click', () => els.interest.focus());
+els.interest.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ',') {
+    e.preventDefault();
+    if (els.interest.value.trim()) { addTag(els.interest.value); els.interest.value = ''; }
+    else if (e.key === 'Enter') startChat();
+  } else if (e.key === 'Backspace' && !els.interest.value && interests.length) {
+    interests.pop();
+    store.set('interests', interests);
+    renderTags();
+  }
+});
+els.interest.addEventListener('blur', () => { if (els.interest.value.trim()) { addTag(els.interest.value); els.interest.value = ''; } });
+
+// --------------------------------------------------------------- age gate/pass
+let turnstileWidget = null;
+let turnstileToken = '';
+
+function passValid() {
+  return pass && pass.exp - Date.now() > 60_000;
+}
+
+async function requestPass() {
+  const res = await fetch('/api/session', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ageConfirmed: true, turnstileToken: turnstileToken || undefined }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 403 && body.error === 'banned') { showBanned(body); throw new Error('banned'); }
+  if (!res.ok) throw new Error(body.error || 'session_failed');
+  pass = { token: body.pass, exp: Date.now() + body.expiresIn };
+  sessionStorage.setItem('pass', JSON.stringify(pass));
+}
+
+/** Resolves once we hold a valid pass; shows the age gate when needed. */
+function ensurePass() {
+  if (passValid()) return Promise.resolve();
+  const needsGate = !store.get('ageConfirmed', false) || config.turnstileSiteKey;
+  if (!needsGate) return requestPass();
+
+  return new Promise((resolve, reject) => {
+    els.ageError.classList.add('hidden');
+    els.ageCheck.checked = store.get('ageConfirmed', false);
+    if (config.turnstileSiteKey && window.turnstile) {
+      turnstileToken = '';
+      if (turnstileWidget !== null) turnstile.reset(turnstileWidget);
+      else turnstileWidget = turnstile.render('#turnstile', { sitekey: config.turnstileSiteKey, callback: (t) => { turnstileToken = t; } });
+    }
+    const onSubmit = async (e) => {
+      e.preventDefault();
+      if (!els.ageCheck.checked) return;
+      if (config.turnstileSiteKey && !turnstileToken) {
+        els.ageError.textContent = 'Please complete the "I am human" check.';
+        els.ageError.classList.remove('hidden');
+        return;
+      }
+      try {
+        store.set('ageConfirmed', true);
+        await requestPass();
+        cleanup();
+        els.ageModal.close();
+        resolve();
+      } catch (err) {
+        if (err.message === 'banned') { cleanup(); els.ageModal.close(); reject(err); return; }
+        els.ageError.textContent = err.message === 'bot_check_failed' ? 'Human check failed. Please try again.' : 'Could not start a session. Please try again.';
+        els.ageError.classList.remove('hidden');
+        if (turnstileWidget !== null) { turnstile.reset(turnstileWidget); turnstileToken = ''; }
+      }
+    };
+    const onClose = () => { cleanup(); reject(new Error('cancelled')); };
+    const cleanup = () => { els.ageForm.removeEventListener('submit', onSubmit); els.ageModal.removeEventListener('close', onClose); };
+    els.ageForm.addEventListener('submit', onSubmit);
+    els.ageModal.addEventListener('close', onClose, { once: true });
+    els.ageModal.showModal();
+  });
+}
+
+// -------------------------------------------------------------------- socket
+function connect() {
+  if (socket) { if (!socket.connected) socket.connect(); return; }
+  socket = io({ transports: ['websocket'], autoConnect: false, auth: (cb) => cb({ pass: pass?.token }) });
+
+  socket.on('connect', () => {
+    if (resumeOnReconnect || phase === 'searching') { resumeOnReconnect = false; search(); }
+  });
+
+  socket.on('connect_error', async (err) => {
+    const code = err?.data?.code;
+    if (code === 'banned') return showBanned(err.data);
+    if (code === 'no_pass') {
+      pass = null;
+      sessionStorage.removeItem('pass');
+      try { await ensurePass(); socket.connect(); } catch { goHome(); }
+      return;
+    }
+    if (code === 'too_many_connections') { toast('Too many open tabs. Close some and try again.'); return goHome(); }
+    // restarting / network errors: retry with backoff
+    if (code) setTimeout(() => socket.connect(), 1500 + Math.random() * 1500);
+  });
+
+  socket.on('disconnect', (reason) => {
+    if (phase === 'chatting' || phase === 'searching') {
+      resumeOnReconnect = phase === 'searching';
+      sys('Connection lost. Reconnecting…');
+      setPhase('ended');
+    }
+    if (reason === 'io server disconnect') setTimeout(() => socket.connect(), 1000);
+  });
+
+  socket.on('online', (n) => { els.online.textContent = Number(n).toLocaleString(); });
+
+  socket.on('searching', () => setPhase('searching'));
+
+  socket.on('matched', ({ interests: common = [] }) => {
+    els.messages.replaceChildren();
+    canReportPrevious = false;
+    setPhase('chatting');
+    const parts = ['You\'re now chatting with a random stranger. Say hi!'];
+    sys(parts, { strong: true });
+    if (common.length) sys(['You both like: ', ...common.map(chip)]);
+    sys('Stay safe: don\'t share personal info. Press Esc to skip.');
+    beep(880);
+    if (document.hidden) setUnread(unread + 1);
+    if (!matchMedia('(pointer: coarse)').matches) els.input.focus();
+  });
+
+  socket.on('message', ({ text, ts }) => {
+    hideTyping();
+    addMessage(text, 'them', ts);
+    if (document.hidden) { setUnread(unread + 1); beep(); }
+  });
+
+  socket.on('typing', (on) => (on ? showTyping() : hideTyping()));
+
+  socket.on('ended', ({ by, reason }) => {
+    const wasChatting = phase === 'chatting';
+    setPhase('ended');
+    canReportPrevious = wasChatting && reason !== 'report';
+    const text =
+      reason === 'restart' ? 'Server is updating. Reconnecting you…'
+      : reason === 'idle' ? 'Chat closed due to inactivity.'
+      : reason === 'report' ? 'Reported. Thanks for keeping the community safe – you won\'t be matched again.'
+      : reason === 'banned' ? 'Chat ended.'
+      : by === 'you' ? 'You left the chat.'
+      : 'Stranger has disconnected.';
+    if (reason === 'restart') { resumeOnReconnect = true; sys(text); return; }
+    const actions = [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }];
+    if (canReportPrevious) actions.push({ label: '⚑ Report', cls: 'btn', onClick: () => openReport('previous') });
+    sys(text, { strong: by === 'stranger', actions });
+    if (by === 'stranger') beep(440);
+  });
+
+  socket.on('idle', () => { if (phase === 'searching') setPhase('ended'); });
+
+  socket.on('notice', ({ message }) => {
+    if (phase === 'searching' || phase === 'chatting') sys(message);
+    else toast(message);
+  });
+
+  socket.on('banned', (b) => showBanned(b));
+
+  socket.connect();
+}
+
+// ------------------------------------------------------------------- actions
+async function startChat() {
+  try {
+    await ensurePass();
+  } catch {
+    return;
+  }
+  show('chat');
+  els.messages.replaceChildren();
+  setPhase('searching');
+  if (socket?.connected) search();
+  else connect(); // 'connect' handler starts the search
+}
+
+function search() {
+  if (!socket?.connected) { setPhase('searching'); return connect(); }
+  els.messages.replaceChildren();
+  setPhase('searching');
+  socket.emit('search', { interests });
+}
+
+function goHome() {
+  if (socket?.connected && (phase === 'searching' || phase === 'chatting')) socket.emit('cancel');
+  setPhase('idle');
+  show('home');
+}
+
+function skipAction() {
+  if (phase === 'searching') { socket?.emit('cancel'); setPhase('ended'); sys('Search stopped.', { actions: [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }] }); return; }
+  if (phase === 'ended' || phase === 'idle') return search();
+  if (phase === 'chatting') {
+    if (!skipConfirm) {
+      skipConfirm = true;
+      els.skip.classList.add('confirm');
+      els.skip.innerHTML = 'Sure?<kbd>Esc</kbd>';
+      skipTimer = setTimeout(resetSkip, 3000);
+      return;
+    }
+    socket.emit('leave');
+    // Server answers with 'ended'; then immediately look for the next person.
+    socket.once('ended', () => search());
+  }
+}
+
+function sendMessage() {
+  const text = els.input.value.trim();
+  if (!text || phase !== 'chatting') return;
+  if (text.length > config.maxMessageLength) return toast(ERRORS.too_long);
+  const bubble = addMessage(text, 'me pending');
+  els.input.value = '';
+  autosize();
+  els.send.disabled = true;
+  stopTyping();
+  socket.timeout(8000).emit('message', text, (err, res) => {
+    if (!err && res?.ok) { bubble.classList.remove('pending'); return; }
+    bubble.classList.remove('pending');
+    bubble.classList.add('failed');
+    const r = document.createElement('span');
+    r.className = 'fail-reason';
+    r.textContent = err ? 'Not delivered (timeout)' : (ERRORS[res?.error] || 'Not delivered');
+    bubble.append(r);
+  });
+}
+
+function showTyping() {
+  els.typing.classList.remove('hidden');
+  clearTimeout(typingHide);
+  typingHide = setTimeout(hideTyping, 6000);
+  scrollDown();
+}
+function hideTyping() { els.typing.classList.add('hidden'); }
+
+function stopTyping() {
+  clearTimeout(typingStop);
+  if (typingSent) { typingSent = false; socket?.emit('typing', false); }
+}
+
+function autosize() {
+  els.input.style.height = 'auto';
+  els.input.style.height = `${Math.min(els.input.scrollHeight, 140)}px`;
+}
+
+function showBanned(b = {}) {
+  setPhase('idle');
+  show('banned');
+  const until = b.until ? new Date(b.until) : null;
+  els.banText.textContent = until
+    ? `You were reported by other users and can chat again at ${until.toLocaleString()}.`
+    : 'Your access has been permanently restricted for breaking the rules.';
+}
+
+function openReport(target) {
+  reportTarget = target;
+  els.reportForm.reset();
+  els.reportModal.showModal();
+}
+
+// ------------------------------------------------------------------- wiring
+els.start.addEventListener('click', startChat);
+els.skip.addEventListener('click', skipAction);
+els.report.addEventListener('click', () => openReport('current'));
+
+els.composer.addEventListener('submit', (e) => { e.preventDefault(); sendMessage(); });
+els.input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer: coarse)').matches) {
+    e.preventDefault();
+    sendMessage();
+  }
+});
+els.input.addEventListener('input', () => {
+  autosize();
+  els.send.disabled = phase !== 'chatting' || !els.input.value.trim();
+  if (phase !== 'chatting') return;
+  if (!typingSent && els.input.value) { typingSent = true; socket.emit('typing', true); }
+  clearTimeout(typingStop);
+  typingStop = setTimeout(stopTyping, 2500);
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+  if (!els.chat.classList.contains('hidden')) { e.preventDefault(); skipAction(); }
+});
+
+els.reportForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const reason = new FormData(els.reportForm).get('reason');
+  if (!reason) return;
+  els.reportModal.close();
+  socket?.timeout(8000).emit('report', { reason, details: els.reportDetails.value, target: reportTarget }, (err, res) => {
+    if (err) return toast('Report failed. Please try again.');
+    if (res?.ok) { canReportPrevious = false; if (reportTarget === 'previous') toast('Reported. Thank you.'); }
+    else if (res?.error === 'already_reported') toast('You already reported this chat.');
+    else if (res?.error === 'rate_limited') toast('You\'ve sent many reports recently. Please try later.');
+    else toast('That chat can no longer be reported.');
+  });
+});
+
+document.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => {
+  const m = $(b.dataset.open);
+  if (b.dataset.kind) els.feedbackKind.value = b.dataset.kind;
+  m.showModal();
+}));
+document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => b.closest('dialog').close()));
+
+els.feedbackForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await fetch('/api/feedback', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: els.feedbackText.value, kind: els.feedbackKind.value }),
+  }).catch(() => null);
+  if (res?.ok) { els.feedbackModal.close(); els.feedbackForm.reset(); toast('Thanks! We read every message.'); }
+  else toast(res?.status === 429 ? 'You\'ve sent a lot of feedback today. Try again tomorrow.' : 'Could not send. Please try again.');
+});
+
+els.sound.classList.toggle('off', !soundOn);
+els.sound.addEventListener('click', () => { soundOn = !soundOn; store.set('sound', soundOn); els.sound.classList.toggle('off', !soundOn); });
+els.theme.addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  store.set('theme', next);
+});
+
+// --------------------------------------------------------------------- boot
+(async function boot() {
+  renderTags();
+  try { pass = JSON.parse(sessionStorage.getItem('pass')); } catch { pass = null; }
+  try {
+    config = { ...config, ...(await (await fetch('/api/config')).json()) };
+  } catch { /* use defaults */ }
+  els.input.maxLength = config.maxMessageLength;
+  if (config.turnstileSiteKey) {
+    const s = document.createElement('script');
+    s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+    s.async = true;
+    document.head.append(s);
+  }
+  // Connect early (when we already hold a pass) so the online counter is live on the home page.
+  if (passValid()) connect();
+  else {
+    fetch('/api/online').then((r) => r.json()).then(({ online }) => { els.online.textContent = Number(online).toLocaleString(); }).catch(() => {});
+  }
+})();

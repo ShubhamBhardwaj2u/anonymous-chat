@@ -1,0 +1,108 @@
+# Architecture
+
+## The big picture
+
+```mermaid
+flowchart LR
+    U[Browser] -- HTTPS / WSS --> CF[(Cloudflare<br/>optional: DNS, DDoS, Turnstile)]
+    CF --> C[Caddy<br/>TLS, HTTP/3, load balancer]
+    C --> A1[App replica 1<br/>Node.js + Socket.IO]
+    C --> A2[App replica N]
+    A1 <--> R[(Redis<br/>state, queue, bans,<br/>reports, pub/sub)]
+    A2 <--> R
+    P[Prometheus] -. scrapes .-> A1 & A2 & R
+    G[Grafana] --> P
+    GH[GitHub Actions] -- build, scan, push --> GHCR[(ghcr.io)]
+    GH -- ssh deploy --> C
+```
+
+Everything runs as Docker containers from **one** `docker-compose.yml` on one Linux VM.
+Terraform creates the VM; a provider-neutral `cloud-init` file configures it. To move from
+Azure to Hetzner (or anywhere), you run a different Terraform folder, restore a Redis
+backup, and change the DNS record. Nothing in the app knows which cloud it is on.
+
+## Components
+
+| Component | What it does | Why this choice |
+|---|---|---|
+| **App** (`app/`) | Express (HTTP API, static site, admin API) + Socket.IO (real-time chat). TypeScript, stateless. | You already knew Express + Socket.IO; TypeScript catches bugs before users do. |
+| **Redis** | Single source of truth: sessions, match queues, chat pairs, rate limits, bans, reports, daily stats. Also the Socket.IO pub/sub bus between replicas. | Sub-millisecond, atomic Lua scripts make matchmaking race-free, one small container. |
+| **Caddy** | Automatic Let's Encrypt HTTPS, HTTP/3, gzip/zstd, load-balances app replicas with health checks, hides `/metrics`. | Zero-config TLS; nginx + certbot would need much more config. |
+| **Prometheus + Grafana** | Metrics, dashboard, alert rules. Optional `monitoring` profile. | Industry standard; same skills you use in your DevOps job. |
+| **GitHub Actions** | Test → validate infra → build → vulnerability scan → push → deploy → health check → auto-rollback. | Free for public repos. |
+
+## How a chat works
+
+1. **Age gate.** `POST /api/session` with `ageConfirmed: true` (+ Turnstile token if enabled) returns a
+   signed **pass** bound to the user's IP hash. The WebSocket handshake rejects anyone without one,
+   so bots can't skip the gate by talking to the socket directly.
+2. **Search.** Client emits `search {interests}`. The `SEARCH` Lua script (in `app/src/core/lua.ts`)
+   runs atomically inside Redis: it looks for a waiting stranger who shares an interest, isn't
+   the same IP, isn't someone this user reported, and isn't the person they just skipped. If it finds one,
+   both are paired in the same atomic step, so two replicas can never grab the same stranger.
+   If not, the user is queued. Users with interests fall back to random matching after
+   `INTEREST_FALLBACK_SECONDS`.
+3. **Chat.** Messages go: client → app (filters + rate limit) → `io.to(partnerSocketId)`. The Redis
+   adapter delivers it even if the partner is connected to a different replica.
+4. **End.** Skip, disconnect, idle timeout, report or ban runs the `LEAVE` script, which atomically
+   unpairs both sides.
+
+## Safety system
+
+| Layer | Mechanism |
+|---|---|
+| Bots | Signed session pass, Turnstile (optional), max connections per IP, search rate limit |
+| Spam | Links blocked for the first 30s of a chat, repeated-message block, message burst limit, 1000-char cap, invisible-character stripping |
+| Abuse | Report button (7 reasons) → chat ends instantly, pair never re-matched, evidence transcript saved for moderators |
+| Escalation | Reports from **different** people within 24h: 1 = pair block only, 2 = 15 min, 3 = 1 h, 4 = 6 h, 5+ = 24 h + high priority. `underage`/`illegal` = at least 1 h + high priority |
+| Illegal content | `BLOCKED_TERMS_FILE` regex list → message dropped, chat ended, high-priority auto-report |
+| Moderators | `/admin` panel: review reports with transcripts, ban (24h / 7d / permanent), lift bans, read appeals |
+| Privacy | Raw IPs never stored (HMAC-SHA256 hash, IPv6 grouped by /64). Messages are never logged. Transcripts auto-delete 5 min after a chat unless reported. No access logs. |
+
+## Redis key map (`ac:` prefix)
+
+| Key | Type | TTL | Purpose |
+|---|---|---|---|
+| `sess:<socketId>` | hash | 6h | state, ipHash, tags, partner, chat id |
+| `q:all`, `q:t:<tag>` | zset | – | waiting queues (score = enqueue time) |
+| `chat:<id>`, `tx:<id>` | hash, list | 5 min after end | pair metadata, rolling transcript (60 msgs) |
+| `lastchat:<socketId>` | string | 5 min | lets a user report a chat that just ended |
+| `blk:<ipA>\|<ipB>` | string | 24h | never re-match a reporter with the reported user |
+| `ban:<ipHash>` | string (JSON) | ban length | cooldowns and bans |
+| `reported:<ipHash>` | zset | 24h | distinct reporters (escalation) |
+| `rep:<id>`, `reports:open` | string, zset | 30d | report records and moderation queue |
+| `rl:<bucket>:<ip>:<window>` | counter | window | rate limits |
+| `stats:<date>`, `uv:<date>` | hash, HyperLogLog | 400d | daily KPIs, unique visitors (anonymous) |
+| `nodes` | hash | – | per-replica connection counts → "N online" |
+
+## Scaling path
+
+| Stage | Concurrent users | Setup | Rough cost |
+|---|---|---|---|
+| Launch | 0 – 500 | 1 × B1s/B1ms VM, 1 replica | $0 (credits) – $15/mo |
+| Traction | 500 – 5k | 1 × 4 GB VM, `APP_REPLICAS=2–4` | $5 (Hetzner) – $35 (Azure B2s) |
+| Growth | 5k – 50k | 2–3 app VMs behind a load balancer + managed Redis (or Redis on its own VM), Cloudflare in front | $50 – $300 |
+| Scale | 50k+ | Kubernetes (AKS/GKE/k3s) with Helm, HPA on connections, Redis Cluster with hash tags, multi-region | $500+ |
+
+The app is already stateless and multi-replica safe (the test suite runs two instances against one Redis),
+so each step is an infrastructure change, not a rewrite.
+
+### Known limitations (deliberate for now)
+- **Single Redis.** It is the single point of failure. AOF persistence + daily backups cover data; for
+  high availability, move to a managed Redis with a replica when revenue allows.
+- **Deploys cause a ~5 s blip.** `docker compose up -d` recreates replicas together; clients reconnect
+  automatically and resume searching. Zero-downtime rolling deploys come with Kubernetes (Phase 3).
+- **If a whole VM dies mid-chat,** partners on *other* VMs find out only when they send a message
+  or hit the idle timeout. This only matters once there are multiple VMs.
+
+## Key decisions
+
+1. **Redis only, no SQL database (yet).** All data is ephemeral or small. Add Postgres when we
+   add accounts, payments or long-term analytics.
+2. **No message storage.** This is a product promise and it reduces legal risk. The only exception is
+   the short rolling buffer used as report evidence.
+3. **WebSocket-only transport on the client.** No sticky sessions needed at the load balancer.
+4. **Vanilla JS frontend, no build step.** Fast to load, easy for one person to maintain. Move to a
+   framework when the UI grows (accounts, video, settings).
+5. **Docker Compose before Kubernetes.** Kubernetes costs at least $70/mo and a lot of operations time. Compose on one VM
+   is enough for the first ~5k concurrent users.

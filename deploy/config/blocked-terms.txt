@@ -1,0 +1,11 @@
+# One case-insensitive regular expression per line. Lines starting with # are ignored.
+# A message that matches is NOT delivered, the chat ends, and a high-priority report is filed.
+#   plain line   -> spam: report only (pair blocked)
+#   !line        -> severe/illegal (e.g. CSAM terms): report + at least 1h cooldown
+#
+# Populate this with vetted lists (CSAM-related terms from trust & safety organisations,
+# known scam/spam domains). Restart the app after editing:  docker compose up -d app
+#
+# Examples (spam):
+\bonlyfans\.com\b
+\bt\.me/[a-z0-9_]+

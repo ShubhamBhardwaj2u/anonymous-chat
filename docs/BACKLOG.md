@@ -77,4 +77,4 @@ Collected while building and testing v2. Fix in the next round.
 52. Gender-filtered matching with fairness controls, plus a trust score (did their gender match what they said).
 53. Admin roles (super admin / moderator / support), 2FA login, audit log.
 54. Super admin dashboards: live sessions by gender, supply vs demand, wait times, revenue.
-55. AI moderation of every message (automated, no human reading) to make the paid tier safe.
+55. AI moderation of every message (automated, no human reading) to make the paid tier safe. When the AI confirms a "sexual" report from the transcript, ban immediately (decided: no instant ban on a single user report before then; re-check whether "sexual" reports should weigh double once there is data).

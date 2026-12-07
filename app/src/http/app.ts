@@ -229,8 +229,10 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
       await undoReport(report);
       await closeAppeals(report, 'accepted', 'Report dismissed as false');
     } else {
-      // A dismissed report no longer counts toward escalation (any cooldown already given stays).
+      // A dismissed report no longer counts toward escalation (any cooldown already given stays,
+      // so an appeal against it is answered "ban kept").
       await store.forgetReportAgainst(report.reportedDevice, report.reporterDevice);
+      await closeAppeals(report, 'rejected', 'Case closed, automatic cooldown kept');
     }
     const length = minutes ? `${minutes}m` : 'permanent';
     const resolution = `${action}${action === 'ban' ? ` device ${length}${includeIp ? ' + IP' : ''}` : ''}${note ? ` – ${note}` : ''}`;

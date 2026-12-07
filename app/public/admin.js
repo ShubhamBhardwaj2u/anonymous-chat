@@ -31,7 +31,7 @@ async function api(path, opts = {}) {
 
 const el = (tag, props = {}, ...children) => {
   const e = Object.assign(document.createElement(tag), props);
-  for (const c of children) e.append(c);
+  for (const c of children.flat()) if (c !== null && c !== undefined) e.append(c);
   return e;
 };
 const when = (ms) => (ms ? new Date(ms).toLocaleString() : '—');
@@ -101,24 +101,17 @@ function reportView(r, actions = null) {
     actions || '');
 }
 
-/** Read-only report pop-up, used from the Bans tab. */
-async function showReport(id) {
+/** Is there still a decision to make on this case? */
+const caseOpen = (r) => r.status === 'open' || (r.appeals || []).some((a) => a.status === 'open');
+
+/** The case pop-up, used from the Appeals and Bans tabs: same card, same actions as the Reports tab. */
+async function openCase(id) {
   let r;
   try { r = await api(`/reports/${id}`); } catch (e) { return toast(e.message === 'HTTP 404' ? 'That report has expired (kept 30 days).' : `Failed: ${e.message}`); }
   const dlg = $('reportDialog');
-  $('reportDialogBody').replaceChildren(reportView(r, pairButton(r, () => dlg.close())));
+  const after = () => { dlg.close(); loaders[current](); refreshBadges(); };
+  $('reportDialogBody').replaceChildren(reportView(r, caseOpen(r) ? reportActions(r, after) : null));
   dlg.showModal();
-}
-
-async function unblockPair(r, after = () => {}) {
-  await api(`/reports/${r.id}/unblock-pair`, { method: 'POST' });
-  toast('These two can be matched again');
-  after();
-  loaders[current]();
-}
-
-function pairButton(r, after) {
-  return r.pairBlocked ? el('div', { className: 'actions' }, btn('Unblock pair', '', () => unblockPair(r, after))) : null;
 }
 
 // ------------------------------------------------------------------ overview
@@ -146,26 +139,46 @@ async function loadOverview() {
 }
 
 // ------------------------------------------------------------------- reports
-async function resolve(id, action, minutes = null, includeIp = false) {
+async function resolve(id, action, minutes = null, includeIp = false, after = () => { loaders[current](); refreshBadges(); }) {
   const note = action === 'dismiss' ? '' : prompt('Optional note for the audit trail:') ?? '';
   await api(`/reports/${id}/resolve`, { method: 'POST', body: JSON.stringify({ action, minutes, includeIp, note }) });
-  toast(action === 'ban' ? 'User banned' : action === 'unban_and_dismiss' ? 'False report undone' : 'Report closed');
-  loaders[current]();
+  toast(action === 'ban' ? 'User banned' : action === 'unban_and_dismiss' ? 'False report undone' : 'Case closed');
+  after();
 }
 
-function reportActions(r) {
+/**
+ * The one set of decisions for a case. Every way of acting on a report, an appeal or a
+ * report-caused ban goes through here, so the outcome is always the same:
+ *   Close           → no further action; automatic cooldown runs out; appeal answered "ban kept"
+ *   False report    → lift bans + pair block + escalation count; appeal accepted
+ *   Ban 24h/7d/perm → longer ban; appeal rejected
+ */
+function reportActions(r, after) {
   // Bans hit the device. Ticking this also bans the IP for up to an hour: use it for
   // severe cases only, since one mobile IP can be shared by thousands of people.
   const ipBox = el('input', { type: 'checkbox' });
   const withIp = () => ipBox.checked;
-  return el('div', { className: 'actions' },
-    el('button', { className: 'btn', textContent: 'Dismiss', title: 'No action needed. Any automatic cooldown runs out on its own.', onclick: () => resolve(r.id, 'dismiss') }),
-    el('button', { className: 'btn', textContent: 'False report: undo everything', title: 'Lifts the bans, the pair block and the escalation count this report caused', onclick: () => resolve(r.id, 'unban_and_dismiss') }),
-    btn('Ban 24h', 'btn-danger', () => resolve(r.id, 'ban', 1440, withIp())),
-    btn('Ban 7d', 'btn-danger', () => resolve(r.id, 'ban', 10080, withIp())),
-    btn('Ban permanently', 'btn-danger', () => confirm('Permanent ban?') && resolve(r.id, 'ban', null, withIp())),
-    el('label', { className: 'muted', title: 'IP bans are capped at 1 hour: an IP can be shared by many people' }, ipBox, ' also ban IP (max 1h)'),
-    ...(r.pairBlocked ? [btn('Unblock pair', '', () => unblockPair(r))] : []));
+  const appealed = (r.appeals || []).some((a) => a.status === 'open');
+  const go = (action, minutes, ip) => resolve(r.id, action, minutes, ip, after);
+  return el('div', { className: 'decision' },
+    el('div', { className: 'actions' },
+      el('button', {
+        className: 'btn',
+        textContent: appealed ? 'Reject appeal & close' : 'Close, no further action',
+        title: 'Any automatic cooldown runs out on its own. The report stops counting toward future cooldowns.',
+        onclick: () => go('dismiss'),
+      }),
+      el('button', {
+        className: 'btn',
+        textContent: appealed ? 'Accept appeal: false report' : 'False report: undo everything',
+        title: 'Lifts the bans and the pair block this report caused, and removes it from the escalation count',
+        onclick: () => go('unban_and_dismiss'),
+      })),
+    el('div', { className: 'actions' },
+      btn('Ban 24h', 'btn-danger', () => go('ban', 1440, withIp())),
+      btn('Ban 7d', 'btn-danger', () => go('ban', 10080, withIp())),
+      btn('Ban permanently', 'btn-danger', () => confirm('Permanent ban?') && go('ban', null, withIp())),
+      el('label', { className: 'muted ipbox', title: 'IP bans are capped at 1 hour: an IP can be shared by many people' }, ipBox, ' also ban IP (max 1h)')));
 }
 
 async function loadReports() {
@@ -176,32 +189,35 @@ async function loadReports() {
 }
 
 // ------------------------------------------------------------------- appeals
+/** Only for bans set by hand: there is no report, so the appeal is the whole case. */
 async function decideAppeal(id, action) {
-  const note = prompt(action === 'accept' ? 'Accept: lift the ban. Optional note:' : 'Reject: keep the ban. Optional note:');
+  const note = prompt(action === 'accept' ? 'Lift the ban. Optional note:' : 'Keep the ban. Optional note:');
   if (note === null) return;
   await api(`/appeals/${id}/resolve`, { method: 'POST', body: JSON.stringify({ action, note }) });
   toast(action === 'accept' ? 'Appeal accepted, ban lifted' : 'Appeal rejected, ban kept');
   loadAppeals();
+  refreshBadges();
 }
 
+/** A queue of appeals, one line each. Decisions are made on the case (Open case), like everywhere else. */
 async function loadAppeals() {
   const appeals = await api('/appeals');
   $('appealCount').textContent = appeals.length || '';
   if (!appeals.length) return $('appealList').replaceChildren(el('p', { className: 'muted', textContent: '🎉 No open appeals.' }));
   $('appealList').replaceChildren(
-    ...appeals.map((a) => el('section', { className: 'appeal-case' },
-      el('div', { className: 'appeal-head' },
-        el('div', {},
-          el('h3', { textContent: `⚖️ “${a.text}”` }),
-          el('p', { className: 'muted' },
-            `Appealed ${when(a.createdAt)} · banned: `, idChip(a.ban.kind, a.ban.id),
-            ` · ${a.ban.reason} · ${a.banActive ? remaining(a.ban.until) : 'ban already expired or lifted'}`)),
-        el('div', { className: 'actions' },
-          btn('Accept: lift ban', 'btn-primary', () => decideAppeal(a.id, 'accept')),
-          btn('Reject: keep ban', 'btn-danger', () => decideAppeal(a.id, 'reject')))),
-      a.report
-        ? el('div', {}, el('p', { className: 'muted', textContent: 'The report that caused this ban:' }), reportView({ ...a.report, appeals: [] }))
-        : el('p', { className: 'muted', textContent: a.reportId ? 'The report has expired (reports are kept 30 days).' : 'This ban was set by hand, not by a report.' }))),
+    ...appeals.map((a) => el('div', { className: 'appeal-row' },
+      el('div', { className: 'appeal-main' },
+        el('div', { className: 'appeal-text', textContent: `⚖️ “${a.text}”` }),
+        el('div', { className: 'appeal-meta muted' },
+          a.report ? el('span', { className: `pill ${a.report.priority}`, textContent: (REASON_LABEL[a.report.reason] || a.report.reason).toUpperCase() }) : '',
+          idChip(a.ban.kind, a.ban.id),
+          el('span', { textContent: `${a.banActive ? remaining(a.ban.until) : 'ban already over'} · appealed ${when(a.createdAt)}` }))),
+      el('div', { className: 'actions' },
+        a.report
+          ? btn('Open case', 'btn-primary', () => openCase(a.report.id))
+          : a.reportId
+            ? [el('span', { className: 'muted', textContent: 'report expired · ' }), btn('Lift ban', '', () => decideAppeal(a.id, 'accept')), btn('Keep ban', 'btn-danger', () => decideAppeal(a.id, 'reject'))]
+            : [el('span', { className: 'muted', textContent: 'manual ban · ' }), btn('Lift ban', '', () => decideAppeal(a.id, 'accept')), btn('Keep ban', 'btn-danger', () => decideAppeal(a.id, 'reject'))]))),
   );
 }
 
@@ -217,14 +233,17 @@ async function loadBans() {
         el('td', { textContent: b.source }),
         el('td', { textContent: when(b.createdAt) }),
         el('td', { title: b.until ? when(b.until) : '', textContent: remaining(b.until) }),
+        // A ban caused by a report is decided on its case, so the report, appeal and ban never disagree.
+        // Only bans set by hand (no report) are lifted here.
         el('td', { className: 'actions' },
-          b.reportId ? btn('View report', '', () => showReport(b.reportId)) : el('span', { className: 'muted', textContent: 'manual' }),
-          btn('Unban', '', async () => {
-            if (!confirm(`Lift this ${b.kind} ban?`)) return;
-            await api(`/bans/${b.kind}/${b.id}`, { method: 'DELETE' });
-            toast('Unbanned');
-            loadBans();
-          })))),
+          b.reportId
+            ? btn('Open case', '', () => openCase(b.reportId))
+            : btn('Lift ban', '', async () => {
+              if (!confirm(`Lift this ${b.kind} ban?`)) return;
+              await api(`/bans/${b.kind}/${b.id}`, { method: 'DELETE' });
+              toast('Ban lifted');
+              loadBans();
+            })))),
   );
   if (!bans.length) $('banList').append(el('tr', {}, el('td', { colSpan: 6, className: 'muted', textContent: 'No active bans.' })));
 }

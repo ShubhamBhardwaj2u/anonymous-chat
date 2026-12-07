@@ -22,7 +22,7 @@
 .transcript div { padding: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .transcript .reported { color: var(--danger); }
 .transcript .who { font-weight: 700; margin-right: 6px; }
-.actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .actions .btn { padding: 6px 10px; font-size: 14px; }
 code { font-size: 12px; }
 .fb { background: var(--bg-2); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 8px; white-space: pre-wrap; }
@@ -48,3 +48,12 @@ code { font-size: 12px; }
 .report-dialog::backdrop { background: rgb(0 0 0 / .45); }
 .dialog-close { display: flex; justify-content: flex-end; margin-bottom: 8px; }
 td.actions { white-space: nowrap; }
+
+.decision { display: flex; gap: 6px 18px; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  border-top: 1px solid var(--border); padding-top: 10px; margin-top: 4px; }
+.ipbox { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; }
+.appeal-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  background: var(--bg-2); border: 1px solid var(--border); border-left: 4px solid #7c3aed; border-radius: 12px; padding: 10px 14px; margin-bottom: 8px; }
+.appeal-main { min-width: 0; flex: 1; }
+.appeal-row .appeal-text { font-weight: 600; }
+.appeal-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; margin-top: 4px; }

@@ -520,6 +520,20 @@ describe('appeals', () => {
     await expect(getSession(port, a.ip, a.device)).rejects.toMatchObject({ status: 403 });
   });
 
+  it('closing the case answers the appeal and keeps the automatic ban', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}/api/admin`;
+    const { a, b } = await pair(port);
+    await emitAck(b, 'report', { reason: 'underage' });
+    await appeal(port, a.ip, a.device);
+    const [report] = await (await fetch(`${base}/reports`, { headers: ADMIN })).json();
+    await fetch(`${base}/reports/${report.id}/resolve`, { method: 'POST', headers: ADMIN, body: JSON.stringify({ action: 'dismiss' }) });
+    expect(await (await fetch(`${base}/appeals`, { headers: ADMIN })).json()).toHaveLength(0);
+    const closed = await (await fetch(`${base}/reports/${report.id}`, { headers: ADMIN })).json();
+    expect(closed.appeals[0]).toMatchObject({ status: 'rejected' });
+    await expect(getSession(port, a.ip, a.device)).rejects.toMatchObject({ status: 403 });
+  });
+
   it('an appeal from someone who is not banned is plain feedback', async () => {
     const { port } = await boot();
     const s = await getSession(port, '7.7.7.7');

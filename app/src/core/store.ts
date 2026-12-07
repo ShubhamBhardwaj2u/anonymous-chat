@@ -37,6 +37,8 @@ export interface Ban {
   source: 'auto' | 'admin' | 'filter';
   createdAt: number;
   until: number | null;
+  /** The report that caused this ban, so moderators can see why (absent for manual bans). */
+  reportId?: string;
 }
 
 export const REPORT_REASONS = ['spam', 'harassment', 'sexual', 'hate', 'underage', 'illegal', 'other'] as const;
@@ -65,6 +67,26 @@ export interface Report {
   distinctReporters24h: number;
   autoAction: string;
   transcript: TranscriptLine[];
+  resolvedAt?: number;
+  resolution?: string;
+  /** Appeals filed by the reported user against the ban this report caused. */
+  appealIds?: string[];
+}
+
+/**
+ * A banned user's request to lift their ban. It is linked automatically to the ban
+ * that is in force for the sender's device/IP, and through it to the report that caused it,
+ * so a moderator sees the evidence next to the appeal.
+ */
+export interface Appeal {
+  id: string;
+  createdAt: number;
+  text: string;
+  dev: string | null;
+  ip: string;
+  ban: Ban & BanTarget;
+  reportId: string | null;
+  status: 'open' | 'accepted' | 'rejected';
   resolvedAt?: number;
   resolution?: string;
 }
@@ -235,17 +257,27 @@ export class Store {
 
   /** The ban that applies to a connection: its device first, then its IP. */
   async activeBan(dev: string | null, ip: string): Promise<Ban | null> {
-    return (dev ? await this.getBan({ kind: 'device', id: dev }) : null) ?? (await this.getBan({ kind: 'ip', id: ip }));
+    return (await this.activeBanTarget(dev, ip))?.ban ?? null;
+  }
+
+  /** Like activeBan, but also says whether it is the device or the IP that is banned. */
+  async activeBanTarget(dev: string | null, ip: string): Promise<{ target: BanTarget; ban: Ban } | null> {
+    const targets: BanTarget[] = [...(dev ? [{ kind: 'device' as const, id: dev }] : []), { kind: 'ip', id: ip }];
+    for (const target of targets) {
+      const ban = await this.getBan(target);
+      if (ban) return { target, ban };
+    }
+    return null;
   }
 
   /** Apply a ban. Never shortens an existing longer ban. `minutes = null` means permanent. */
-  async ban(t: BanTarget, minutes: number | null, reason: string, source: Ban['source']): Promise<Ban> {
+  async ban(t: BanTarget, minutes: number | null, reason: string, source: Ban['source'], reportId?: string): Promise<Ban> {
     const existing = await this.getBan(t);
     const until = minutes === null ? null : Date.now() + minutes * 60_000;
     if (existing && (existing.until === null || (until !== null && existing.until >= until))) {
       return existing;
     }
-    const ban: Ban = { reason, source, createdAt: Date.now(), until };
+    const ban: Ban = { reason, source, createdAt: Date.now(), until, ...(reportId ? { reportId } : {}) };
     const key = this.banKey(t);
     if (until === null) await this.redis.set(key, JSON.stringify(ban));
     else await this.redis.set(key, JSON.stringify(ban), 'PX', until - Date.now());
@@ -275,9 +307,21 @@ export class Store {
     return out.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
   }
 
-  async blockPair(devA: string, devB: string, seconds = DAY): Promise<void> {
+  private pairKey(devA: string, devB: string): string {
     const [a, b] = devA < devB ? [devA, devB] : [devB, devA];
-    await this.redis.set(this.k('blk', `${a}|${b}`), '1', 'EX', seconds);
+    return this.k('blk', `${a}|${b}`);
+  }
+
+  async unblockPair(devA: string, devB: string): Promise<boolean> {
+    return (await this.redis.del(this.pairKey(devA, devB))) > 0;
+  }
+
+  async isPairBlocked(devA: string, devB: string): Promise<boolean> {
+    return (await this.redis.exists(this.pairKey(devA, devB))) === 1;
+  }
+
+  async blockPair(devA: string, devB: string, seconds = DAY): Promise<void> {
+    await this.redis.set(this.pairKey(devA, devB), '1', 'EX', seconds);
   }
 
   // ------------------------------------------------------------------ reports
@@ -294,6 +338,11 @@ export class Store {
       .zcard(key)
       .exec();
     return Number(res?.[3]?.[1] ?? 1);
+  }
+
+  /** A dismissed report no longer counts toward the reported device's escalation. */
+  async forgetReportAgainst(reported: string, reporter: string): Promise<void> {
+    await this.redis.zrem(this.k('reported', reported), reporter);
   }
 
   /** One report per reporter per chat. */
@@ -342,6 +391,85 @@ export class Store {
       .zrem(this.k('reports', 'open'), id)
       .exec();
     return report;
+  }
+
+  private async saveReport(report: Report): Promise<void> {
+    await this.redis.set(this.k('rep', report.id), JSON.stringify(report), 'KEEPTTL');
+  }
+
+  // ------------------------------------------------------------------ appeals
+
+  /**
+   * Files an appeal against the ban in force. Only one open appeal per ban: returns null if
+   * this ban was already appealed. Linked to the ban's report when there is one.
+   */
+  async createAppeal(
+    a: { text: string; dev: string | null; ip: string; target: BanTarget; ban: Ban },
+    retentionDays: number,
+  ): Promise<Appeal | null> {
+    const ttl = retentionDays * DAY;
+    const once = await this.redis.set(this.k('appealed', a.target.kind, a.target.id, String(a.ban.createdAt)), '1', 'EX', ttl, 'NX');
+    if (once !== 'OK') return null;
+    const appeal: Appeal = {
+      id: randomUUID(),
+      createdAt: Date.now(),
+      text: a.text,
+      dev: a.dev,
+      ip: a.ip,
+      ban: { ...a.ban, ...a.target },
+      reportId: a.ban.reportId ?? null,
+      status: 'open',
+    };
+    await this.redis
+      .multi()
+      .set(this.k('appeal', appeal.id), JSON.stringify(appeal), 'EX', ttl)
+      .zadd(this.k('appeals', 'open'), appeal.createdAt, appeal.id)
+      .exec();
+    if (appeal.reportId) {
+      const report = await this.getReport(appeal.reportId);
+      if (report) {
+        report.appealIds = [...(report.appealIds ?? []), appeal.id];
+        await this.saveReport(report);
+      }
+    }
+    return appeal;
+  }
+
+  async getAppeal(id: string): Promise<Appeal | null> {
+    const raw = await this.redis.get(this.k('appeal', id));
+    return raw ? (JSON.parse(raw) as Appeal) : null;
+  }
+
+  async getAppeals(ids: string[]): Promise<Appeal[]> {
+    if (!ids.length) return [];
+    const raws = await this.redis.mget(...ids.map((id) => this.k('appeal', id)));
+    return raws.filter((r): r is string => !!r).map((r) => JSON.parse(r) as Appeal);
+  }
+
+  /** Open appeals, oldest first (first come, first served). */
+  async listOpenAppeals(limit = 200): Promise<Appeal[]> {
+    const ids = await this.redis.zrange(this.k('appeals', 'open'), 0, limit - 1);
+    const appeals = await this.getAppeals(ids);
+    const alive = new Set(appeals.map((a) => a.id));
+    const expired = ids.filter((id) => !alive.has(id));
+    if (expired.length) await this.redis.zrem(this.k('appeals', 'open'), ...expired);
+    return appeals;
+  }
+
+  async countOpenAppeals(): Promise<number> {
+    return this.redis.zcard(this.k('appeals', 'open'));
+  }
+
+  async resolveAppeal(id: string, status: 'accepted' | 'rejected', resolution: string): Promise<Appeal | null> {
+    const appeal = await this.getAppeal(id);
+    if (!appeal) return null;
+    Object.assign(appeal, { status, resolution, resolvedAt: Date.now() });
+    await this.redis
+      .multi()
+      .set(this.k('appeal', id), JSON.stringify(appeal), 'KEEPTTL')
+      .zrem(this.k('appeals', 'open'), id)
+      .exec();
+    return appeal;
   }
 
   // ------------------------------------------------------------------- online

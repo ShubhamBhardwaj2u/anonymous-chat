@@ -6,7 +6,7 @@ import type { Config } from '../config.js';
 import { clientIp, hashIp } from '../core/ip.js';
 import { registry } from '../core/metrics.js';
 import { newDeviceId, readDevice, safeEqual, signDevice, signPass, verifyTurnstile } from '../core/pass.js';
-import type { Store } from '../core/store.js';
+import type { Report, Store } from '../core/store.js';
 import type { ChatService } from '../socket/chat.js';
 import { htmlPages } from './assets.js';
 
@@ -121,6 +121,15 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
     const okDevice = !dev || (await store.hit('feedback:d', dev, cfg.FEEDBACK_PER_DAY_PER_DEVICE, 86400));
     const okIp = await store.hit('feedback:i', ip, cfg.FEEDBACK_PER_DAY_PER_IP, 86400);
     if (!okDevice || !okIp) return void res.status(429).json({ error: 'rate_limited' });
+    if (body.data.kind === 'appeal') {
+      // An appeal from someone who is banned is linked to that ban (and its report) automatically.
+      const active = await store.activeBanTarget(dev, ip);
+      if (active) {
+        const appeal = await store.createAppeal({ text: body.data.text, dev, ip, ...active }, cfg.REPORT_RETENTION_DAYS);
+        if (!appeal) return void res.status(409).json({ error: 'already_appealed' });
+        return void res.json({ ok: true, appeal: true });
+      }
+    }
     await store.addFeedback(ip, dev, body.data.text, body.data.kind);
     res.json({ ok: true });
   });
@@ -155,15 +164,45 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
     res.json({
       online: await store.heartbeat(chat().nodeId, chat().localConnections, 20_000),
       queue: await store.queueSizes(),
+      activeBans: (await store.listBans()).length,
+      openAppeals: await store.countOpenAppeals(),
       days: await store.dailyStats(14),
     });
   });
-  admin.get('/reports', async (_req, res) => void res.json(await store.listOpenReports(200)));
+
+  /** A report plus its appeals and whether the reporter/reported pair is still blocked. */
+  const withContext = async (r: Report) => ({
+    ...r,
+    appeals: await store.getAppeals(r.appealIds ?? []),
+    pairBlocked: await store.isPairBlocked(r.reporterDevice, r.reportedDevice),
+  });
+  admin.get('/reports', async (_req, res) => {
+    res.json(await Promise.all((await store.listOpenReports(200)).map(withContext)));
+  });
   admin.get('/reports/:id', async (req, res) => {
     const r = await store.getReport(String(req.params.id));
     if (!r) return void res.status(404).end();
-    res.json(r);
+    res.json(await withContext(r));
   });
+  /** Lift the "never match these two again" block, e.g. after a false report or a test. */
+  admin.post('/reports/:id/unblock-pair', async (req, res) => {
+    const r = await store.getReport(String(req.params.id));
+    if (!r) return void res.status(404).end();
+    res.json({ removed: await store.unblockPair(r.reporterDevice, r.reportedDevice) });
+  });
+
+  /** Everything a false report did is undone: bans, pair block and its weight in escalation. */
+  const undoReport = async (r: Report) => {
+    await store.unban({ kind: 'device', id: r.reportedDevice });
+    await store.unban({ kind: 'ip', id: r.reportedIp });
+    await store.unblockPair(r.reporterDevice, r.reportedDevice);
+    await store.forgetReportAgainst(r.reportedDevice, r.reporterDevice);
+  };
+  const closeAppeals = async (r: Report, status: 'accepted' | 'rejected', resolution: string) => {
+    for (const a of await store.getAppeals(r.appealIds ?? [])) {
+      if (a.status === 'open') await store.resolveAppeal(a.id, status, resolution);
+    }
+  };
   admin.post('/reports/:id/resolve', async (req, res) => {
     const body = z
       .object({
@@ -180,14 +219,18 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
     const { action, minutes, includeIp, note } = body.data;
     const why = `Moderator: ${report.reason}`;
     if (action === 'ban') {
-      await chat().applyBan({ kind: 'device', id: report.reportedDevice }, minutes ?? null, why, 'admin');
+      await chat().applyBan({ kind: 'device', id: report.reportedDevice }, minutes ?? null, why, 'admin', report.id);
       if (includeIp) {
         const ipMinutes = Math.min(minutes ?? cfg.IP_BAN_MAX_MINUTES, cfg.IP_BAN_MAX_MINUTES);
-        await chat().applyBan({ kind: 'ip', id: report.reportedIp }, ipMinutes, why, 'admin');
+        await chat().applyBan({ kind: 'ip', id: report.reportedIp }, ipMinutes, why, 'admin', report.id);
       }
+      await closeAppeals(report, 'rejected', 'Ban confirmed by a moderator');
     } else if (action === 'unban_and_dismiss') {
-      await store.unban({ kind: 'device', id: report.reportedDevice });
-      await store.unban({ kind: 'ip', id: report.reportedIp });
+      await undoReport(report);
+      await closeAppeals(report, 'accepted', 'Report dismissed as false');
+    } else {
+      // A dismissed report no longer counts toward escalation (any cooldown already given stays).
+      await store.forgetReportAgainst(report.reportedDevice, report.reporterDevice);
     }
     const length = minutes ? `${minutes}m` : 'permanent';
     const resolution = `${action}${action === 'ban' ? ` device ${length}${includeIp ? ' + IP' : ''}` : ''}${note ? ` – ${note}` : ''}`;
@@ -209,6 +252,39 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
     if (!t.success) return void res.status(400).json({ error: 'invalid' });
     res.json({ removed: await store.unban(t.data) });
   });
+  // ------------------------------------------------------------------ appeals
+  admin.get('/appeals', async (_req, res) => {
+    const appeals = await store.listOpenAppeals(200);
+    res.json(
+      await Promise.all(
+        appeals.map(async (a) => {
+          const r = a.reportId ? await store.getReport(a.reportId) : null;
+          return { ...a, report: r ? await withContext(r) : null, banActive: Boolean(await store.getBan(a.ban)) };
+        }),
+      ),
+    );
+  });
+  admin.post('/appeals/:id/resolve', async (req, res) => {
+    const body = z.object({ action: z.enum(['accept', 'reject']), note: z.string().max(500).optional() }).safeParse(req.body);
+    if (!body.success) return void res.status(400).json({ error: 'invalid' });
+    const appeal = await store.getAppeal(String(req.params.id));
+    if (!appeal) return void res.status(404).end();
+    const { action, note } = body.data;
+    const report = appeal.reportId ? await store.getReport(appeal.reportId) : null;
+    if (action === 'accept') {
+      // Lift the appealed ban, and if it came from a report, undo that report entirely.
+      await store.unban(appeal.ban);
+      if (report) {
+        await undoReport(report);
+        if (report.status === 'open') await store.resolveReport(report.id, 'dismissed', `appeal accepted${note ? ` – ${note}` : ''}`);
+      }
+    } else if (report && report.status === 'open') {
+      await store.resolveReport(report.id, 'actioned', `appeal rejected, ban kept${note ? ` – ${note}` : ''}`);
+    }
+    const resolution = `${action === 'accept' ? 'accepted: ban lifted' : 'rejected: ban kept'}${note ? ` – ${note}` : ''}`;
+    res.json(await store.resolveAppeal(appeal.id, action === 'accept' ? 'accepted' : 'rejected', resolution));
+  });
+
   admin.get('/feedback', async (_req, res) => void res.json(await store.listFeedback()));
 
   app.use('/api/admin', admin);

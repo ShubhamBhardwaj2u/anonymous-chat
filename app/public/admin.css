@@ -26,3 +26,25 @@
 .actions .btn { padding: 6px 10px; font-size: 14px; }
 code { font-size: 12px; }
 .fb { background: var(--bg-2); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 8px; white-space: pre-wrap; }
+
+.small { font-size: 13px; }
+.kpi.link { cursor: pointer; }
+.kpi.link:hover { border-color: var(--text); }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.who-ids { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.id-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text);
+  border-radius: 8px; padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.id-chip code { font-size: 12px; letter-spacing: .03em; }
+.id-chip.device .id-kind { color: #2563eb; font-weight: 700; }
+.id-chip.ip .id-kind { color: #b45309; font-weight: 700; }
+.id-chip:hover { border-color: var(--text); }
+.appeal { border-left: 4px solid #7c3aed; background: var(--bg); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+.appeal-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.appeal-case { background: var(--bg-2); border: 1px solid var(--border); border-left: 4px solid #7c3aed; border-radius: 14px; padding: 14px; margin-bottom: 16px; }
+.appeal-case h3 { margin: 0 0 4px; font-size: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.appeal-head { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; margin-bottom: 8px; }
+.appeal-head p { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; margin: 0; }
+.report-dialog { width: min(900px, 94vw); border: 1px solid var(--border); border-radius: 16px; background: var(--bg); color: var(--text); padding: 16px; }
+.report-dialog::backdrop { background: rgb(0 0 0 / .45); }
+.dialog-close { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+td.actions { white-space: nowrap; }

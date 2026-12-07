@@ -5,8 +5,8 @@
 Collected while building and testing v2. Fix in the next round.
 
 ## Moderation and safety
-1. **Dismissed reports still count toward escalation.** Two reports that were both dismissed still trigger a 15-minute cooldown. Dismissing should remove the report from the reported user's count.
-2. **No way to lift the 24-hour pair block** from the admin panel. Add a "Dismiss + unblock pair" action for false reports and tests.
+1. ✅ **Dismissed reports still count toward escalation.** Two reports that were both dismissed still trigger a 15-minute cooldown. Dismissing should remove the report from the reported user's count.
+2. ✅ **No way to lift the 24-hour pair block** from the admin panel. Add a "Dismiss + unblock pair" action for false reports and tests.
 3. ✅ **Ban appeals aren't linked to the ban.** Appeals arrive in Feedback with no visible user or ban, so a moderator can't tell which ban to lift. Show the IP hash on appeals, and add an Unban button next to them.
 4. **No moderator audit log** of who banned or dismissed what, and when. Needed once there's more than one moderator.
 5. Moderator notes are typed into a browser `prompt()` popup. Replace it with a proper form.
@@ -77,4 +77,6 @@ Collected while building and testing v2. Fix in the next round.
 52. Gender-filtered matching with fairness controls, plus a trust score (did their gender match what they said).
 53. Admin roles (super admin / moderator / support), 2FA login, audit log.
 54. Super admin dashboards: live sessions by gender, supply vs demand, wait times, revenue.
+56. ✅ Admin: appeals tab, appeals linked to their ban and report, bans link to their report, short colour-coded ids, "Active bans" vs "Bans issued" on the dashboard, unblock pair.
+57. Ban screen could show the user a short reference code to quote in support emails (appeals no longer need it).
 55. AI moderation of every message (automated, no human reading) to make the paid tier safe. When the AI confirms a "sexual" report from the transcript, ban immediately (decided: no instant ban on a single user report before then; re-check whether "sexual" reports should weigh double once there is data).

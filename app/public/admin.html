@@ -16,6 +16,7 @@
     <nav class="tabs" id="tabs" hidden>
       <button data-tab="overview" class="active">Overview</button>
       <button data-tab="reports">Reports <span id="reportCount" class="badge"></span></button>
+      <button data-tab="appeals">Appeals <span id="appealCount" class="badge"></span></button>
       <button data-tab="bans">Bans</button>
       <button data-tab="feedback">Feedback</button>
       <button id="logout" class="ghost">Log out</button>
@@ -33,7 +34,8 @@
     <section id="overview" class="tab hidden">
       <div class="kpis" id="kpis"></div>
       <h3>Last 14 days</h3>
-      <table class="grid"><thead><tr><th>Date</th><th>Visitors</th><th>Searches</th><th>Chats</th><th>Messages</th><th>Reports</th><th>Bans</th></tr></thead><tbody id="days"></tbody></table>
+      <table class="grid"><thead><tr><th>Date</th><th class="num">Visitors</th><th class="num">Searches</th><th class="num">Chats</th><th class="num">Messages</th><th class="num">Reports</th><th class="num" title="Every ban created that day, including ones later lifted or expired. An automatic device + IP ban counts as 2.">Bans issued</th></tr></thead><tbody id="days"></tbody></table>
+      <p class="muted small">“Bans issued” counts every ban created that day, including lifted and expired ones (a severe report bans the device <em>and</em> the IP, which counts as 2). “Active bans” above is what is in force right now.</p>
     </section>
 
     <section id="reports" class="tab hidden">
@@ -41,14 +43,23 @@
       <div id="reportList"></div>
     </section>
 
+    <section id="appeals" class="tab hidden">
+      <p class="muted">Appeals are linked to the ban in force and the report that caused it. Oldest first. Accepting lifts the ban and undoes the report (pair block and escalation count too).</p>
+      <div id="appealList"></div>
+    </section>
+
     <section id="bans" class="tab hidden">
-      <table class="grid"><thead><tr><th>Type</th><th>Device / IP hash</th><th>Reason</th><th>Source</th><th>Since</th><th>Until</th><th></th></tr></thead><tbody id="banList"></tbody></table>
+      <table class="grid"><thead><tr><th>Who</th><th>Reason</th><th>Source</th><th>Since</th><th>Ends</th><th></th></tr></thead><tbody id="banList"></tbody></table>
     </section>
 
     <section id="feedback" class="tab hidden">
       <div id="feedbackList"></div>
     </section>
   </main>
+  <dialog id="reportDialog" class="report-dialog">
+    <form method="dialog" class="dialog-close"><button class="btn" aria-label="Close">✕ Close</button></form>
+    <div id="reportDialogBody"></div>
+  </dialog>
   <div id="toasts" class="toasts"></div>
   <script src="/admin.js" type="module"></script>
 </body>

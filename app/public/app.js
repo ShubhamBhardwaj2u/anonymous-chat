@@ -545,7 +545,12 @@ els.feedbackForm.addEventListener('submit', async (e) => {
     headers: { 'content-type': 'application/json', 'x-device-token': store.get('device', '') },
     body: JSON.stringify({ text: els.feedbackText.value, kind: els.feedbackKind.value }),
   }).catch(() => null);
-  if (res?.ok) { els.feedbackModal.close(); els.feedbackForm.reset(); toast('Thanks! We read every message.'); }
+  const body = res ? await res.json().catch(() => ({})) : {};
+  if (res?.ok) {
+    els.feedbackModal.close();
+    els.feedbackForm.reset();
+    toast(body.appeal ? 'Appeal sent. A moderator will review it together with the report.' : 'Thanks! We read every message.');
+  } else if (res?.status === 409) toast('You already appealed this ban. A moderator will review it.');
   else toast(res?.status === 429 ? 'You\'ve sent a lot of feedback today. Try again tomorrow.' : 'Could not send. Please try again.');
 });
 

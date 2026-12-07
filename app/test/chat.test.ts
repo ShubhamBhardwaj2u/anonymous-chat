@@ -434,4 +434,123 @@ describe('admin api', () => {
     expect(await (await fetch(`http://127.0.0.1:${port}/api/admin/bans`, { headers: ADMIN })).json()).toHaveLength(0);
     expect(await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json()).toHaveLength(0);
   });
+
+  it('links bans to their report, and can unblock a pair', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}/api/admin`;
+    const { a, b } = await pair(port);
+    await emitAck(b, 'report', { reason: 'underage' });
+    const [report] = await (await fetch(`${base}/reports`, { headers: ADMIN })).json();
+    expect(report.pairBlocked).toBe(true);
+    const bans = await (await fetch(`${base}/bans`, { headers: ADMIN })).json();
+    expect(bans).toHaveLength(2);
+    for (const ban of bans) expect(ban.reportId).toBe(report.id);
+    const overview = await (await fetch(`${base}/overview`, { headers: ADMIN })).json();
+    expect(overview).toMatchObject({ activeBans: 2, openAppeals: 0 });
+
+    expect(await (await fetch(`${base}/reports/${report.id}/unblock-pair`, { method: 'POST', headers: ADMIN })).json()).toEqual({ removed: true });
+    expect((await (await fetch(`${base}/reports/${report.id}`, { headers: ADMIN })).json()).pairBlocked).toBe(false);
+    void a;
+  });
 });
+
+describe('appeals', () => {
+  const appeal = (port: number, ip: string, device: string, text = 'I did nothing wrong') =>
+    fetch(`http://127.0.0.1:${port}/api/feedback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': ip, 'x-device-token': device },
+      body: JSON.stringify({ text, kind: 'appeal' }),
+    });
+
+  it('are linked to the ban and report automatically, once per ban', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}/api/admin`;
+    const { a, b } = await pair(port);
+    await emitAck(a, 'message', 'bad words');
+    await emitAck(b, 'report', { reason: 'underage', details: 'says 15' });
+
+    const res = await appeal(port, a.ip, a.device);
+    expect(await res.json()).toEqual({ ok: true, appeal: true });
+    expect((await appeal(port, a.ip, a.device, 'again')).status).toBe(409);
+
+    const appeals = await (await fetch(`${base}/appeals`, { headers: ADMIN })).json();
+    expect(appeals).toHaveLength(1);
+    expect(appeals[0]).toMatchObject({
+      text: 'I did nothing wrong',
+      banActive: true,
+      ban: { kind: 'device', id: deviceId(a.device) },
+      report: { reason: 'underage', details: 'says 15', transcript: [expect.objectContaining({ text: 'bad words' })] },
+    });
+    // ...and the report shows the appeal
+    const [report] = await (await fetch(`${base}/reports`, { headers: ADMIN })).json();
+    expect(report.appeals).toEqual([expect.objectContaining({ text: 'I did nothing wrong' })]);
+    // not mixed into general feedback
+    expect(await (await fetch(`${base}/feedback`, { headers: ADMIN })).json()).toHaveLength(0);
+  });
+
+  it('accepting lifts the bans, the pair block and the report', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}/api/admin`;
+    const { a, b } = await pair(port);
+    await emitAck(b, 'report', { reason: 'illegal' });
+    await appeal(port, a.ip, a.device);
+    const [ap] = await (await fetch(`${base}/appeals`, { headers: ADMIN })).json();
+    const done = await (await fetch(`${base}/appeals/${ap.id}/resolve`, { method: 'POST', headers: ADMIN, body: JSON.stringify({ action: 'accept' }) })).json();
+    expect(done.status).toBe('accepted');
+    expect(await (await fetch(`${base}/bans`, { headers: ADMIN })).json()).toHaveLength(0);
+    expect(await (await fetch(`${base}/reports`, { headers: ADMIN })).json()).toHaveLength(0);
+    expect(await (await fetch(`${base}/appeals`, { headers: ADMIN })).json()).toHaveLength(0);
+    // the two can be matched again
+    const m = once(a, 'matched');
+    a.emit('search', {});
+    await once(a, 'searching');
+    b.emit('search', {});
+    await m;
+  });
+
+  it('rejecting keeps the ban; banning from the report closes open appeals', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}/api/admin`;
+    const { a, b } = await pair(port);
+    await emitAck(b, 'report', { reason: 'underage' });
+    await appeal(port, a.ip, a.device);
+    const [report] = await (await fetch(`${base}/reports`, { headers: ADMIN })).json();
+    await fetch(`${base}/reports/${report.id}/resolve`, { method: 'POST', headers: ADMIN, body: JSON.stringify({ action: 'ban', minutes: 60 }) });
+    expect(await (await fetch(`${base}/appeals`, { headers: ADMIN })).json()).toHaveLength(0);
+    await expect(getSession(port, a.ip, a.device)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('an appeal from someone who is not banned is plain feedback', async () => {
+    const { port } = await boot();
+    const s = await getSession(port, '7.7.7.7');
+    expect(await (await appeal(port, '7.7.7.7', s.device)).json()).toEqual({ ok: true });
+    expect(await (await fetch(`http://127.0.0.1:${port}/api/admin/feedback`, { headers: ADMIN })).json()).toHaveLength(1);
+  });
+});
+
+describe('escalation', () => {
+  it('a dismissed report no longer counts toward a cooldown', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}/api/admin`;
+    const offenderIp = nextIp();
+    let device: string | undefined;
+    for (let i = 0; i < 2; i++) {
+      const offender = await client(port, offenderIp, device);
+      device = offender.device;
+      const victim = await client(port);
+      const m = once(offender, 'matched');
+      offender.emit('search', {});
+      await once(offender, 'searching');
+      victim.emit('search', {});
+      await m;
+      const banned = once(offender, 'banned', 500).then(() => true, () => false);
+      await emitAck(victim, 'report', { reason: 'spam' });
+      expect(await banned).toBe(false);
+      if (i === 0) {
+        const [r] = await (await fetch(`${base}/reports`, { headers: ADMIN })).json();
+        await fetch(`${base}/reports/${r.id}/resolve`, { method: 'POST', headers: ADMIN, body: JSON.stringify({ action: 'dismiss' }) });
+      }
+    }
+  });
+});
+

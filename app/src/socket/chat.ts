@@ -415,20 +415,14 @@ export class ChatService {
       ts: l.ts,
     }));
 
+    // Severe cases also hit the IP (so clearing browser data doesn't help), but only briefly:
+    // one IP can be thousands of innocent people on a mobile network.
+    const ipMinutes = minutes > 0 && severe ? Math.min(minutes, this.cfg.IP_BAN_MAX_MINUTES) : 0;
     let autoAction = 'pair blocked 24h';
-    if (minutes > 0) {
-      const reason = `Reported (${r.reason})`;
-      await this.applyBan({ kind: 'device', id: r.reportedDevice }, minutes, reason, 'auto');
-      autoAction = `device cooldown ${minutes}m`;
-      // Severe cases also hit the IP (so clearing browser data doesn't help), but only briefly:
-      // one IP can be thousands of innocent people on a mobile network.
-      if (severe) {
-        const ipMinutes = Math.min(minutes, this.cfg.IP_BAN_MAX_MINUTES);
-        await this.applyBan({ kind: 'ip', id: r.reportedIp }, ipMinutes, reason, 'auto');
-        autoAction += ` + IP ${ipMinutes}m`;
-      }
-    }
-    await this.store.createReport(
+    if (minutes > 0) autoAction = `device cooldown ${minutes}m${ipMinutes ? ` + IP ${ipMinutes}m` : ''}`;
+
+    // The report is stored first so the bans can point at it (moderators see why someone is banned).
+    const report = await this.store.createReport(
       {
         reason: r.reason,
         details: r.details,
@@ -445,6 +439,11 @@ export class ChatService {
       },
       this.cfg.REPORT_RETENTION_DAYS,
     );
+    if (minutes > 0) {
+      const reason = `Reported (${r.reason})`;
+      await this.applyBan({ kind: 'device', id: r.reportedDevice }, minutes, reason, 'auto', report.id);
+      if (ipMinutes) await this.applyBan({ kind: 'ip', id: r.reportedIp }, ipMinutes, reason, 'auto', report.id);
+    }
     metrics.reports.inc({ reason: r.reason });
     void this.store.stat('reports');
     this.log.info({ reason: r.reason, distinct, autoAction, source: r.source }, 'report filed');
@@ -453,8 +452,8 @@ export class ChatService {
   // ------------------------------------------------------------------ bans
 
   /** Ban a device or IP and kick every socket it has open, on every instance. */
-  async applyBan(target: BanTarget, minutes: number | null, reason: string, source: Ban['source']): Promise<Ban> {
-    const ban = await this.store.ban(target, minutes, reason, source);
+  async applyBan(target: BanTarget, minutes: number | null, reason: string, source: Ban['source'], reportId?: string): Promise<Ban> {
+    const ban = await this.store.ban(target, minutes, reason, source, reportId);
     metrics.bans.inc({ source });
     void this.store.stat('bans');
     const room = target.kind === 'device' ? `dev:${target.id}` : `ip:${target.id}`;

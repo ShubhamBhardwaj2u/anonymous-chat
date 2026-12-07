@@ -9,7 +9,7 @@ Collected while building and testing v2. Fix in the next round.
 2. ✅ **No way to lift the 24-hour pair block** from the admin panel. Add a "Dismiss + unblock pair" action for false reports and tests.
 3. ✅ **Ban appeals aren't linked to the ban.** Appeals arrive in Feedback with no visible user or ban, so a moderator can't tell which ban to lift. Show the IP hash on appeals, and add an Unban button next to them.
 4. **No moderator audit log** of who banned or dismissed what, and when. Needed once there's more than one moderator.
-5. Moderator notes are typed into a browser `prompt()` popup. Replace it with a proper form.
+5. ✅ Moderator notes are typed into a browser `prompt()` popup. Replace it with a proper form.
 6. Changes to the blocked-terms file need an app restart. Reload it automatically.
 
 ## Chat experience
@@ -78,5 +78,6 @@ Collected while building and testing v2. Fix in the next round.
 53. Admin roles (super admin / moderator / support), 2FA login, audit log.
 54. Super admin dashboards: live sessions by gender, supply vs demand, wait times, revenue.
 56. ✅ Admin: appeals tab, appeals linked to their ban and report, bans link to their report, short colour-coded ids, "Active bans" vs "Bans issued" on the dashboard, unblock pair.
+58. ✅ Admin case queue: compact rows, filters (high priority / appealed / repeat offenders), case screen with sections, earlier reports against the device, child-safety reminder, next case opens after each decision, bans grouped per case.
 57. Ban screen could show the user a short reference code to quote in support emails (appeals no longer need it).
 55. AI moderation of every message (automated, no human reading) to make the paid tier safe. When the AI confirms a "sexual" report from the transcript, ban immediately (decided: no instant ban on a single user report before then; re-check whether "sexual" reports should weigh double once there is data).

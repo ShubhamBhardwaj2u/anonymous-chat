@@ -355,12 +355,27 @@ export class Store {
     const report: Report = { ...r, id: randomUUID(), createdAt: Date.now(), status: 'open' };
     const ttl = retentionDays * DAY;
     const score = report.priority === 'high' ? report.createdAt + 10 * 365 * DAY * 1000 : report.createdAt;
+    const history = this.k('devreports', report.reportedDevice);
     await this.redis
       .multi()
       .set(this.k('rep', report.id), JSON.stringify(report), 'EX', ttl)
       .zadd(this.k('reports', 'open'), score, report.id)
+      .zadd(history, report.createdAt, report.id)
+      .zremrangebyscore(history, 0, report.createdAt - ttl * 1000)
+      .expire(history, ttl)
       .exec();
     return report;
+  }
+
+  /** Earlier reports against a device (newest first), so a moderator can spot repeat offenders. */
+  async reportsAgainst(dev: string, limit = 20): Promise<Pick<Report, 'id' | 'createdAt' | 'reason' | 'status' | 'resolution'>[]> {
+    const ids = await this.redis.zrevrange(this.k('devreports', dev), 0, limit - 1);
+    if (!ids.length) return [];
+    const raws = await this.redis.mget(...ids.map((id) => this.k('rep', id)));
+    return raws
+      .filter((r): r is string => !!r)
+      .map((r) => JSON.parse(r) as Report)
+      .map(({ id, createdAt, reason, status, resolution }) => ({ id, createdAt, reason, status, resolution }));
   }
 
   async getReport(id: string): Promise<Report | null> {

@@ -39,7 +39,8 @@
     </section>
 
     <section id="reports" class="tab hidden">
-      <p class="muted">High-priority reports (underage, illegal, many reporters) are listed first. Underage/CSAM reports must be escalated per the runbook.</p>
+      <p class="muted">High-priority reports (underage, illegal, many reporters) are listed first. <b>Open case</b> to read the chat and decide; after each decision the next case in the list opens.</p>
+      <div id="reportFilters" class="filters"></div>
       <div id="reportList"></div>
     </section>
 
@@ -58,7 +59,7 @@
     </section>
   </main>
   <dialog id="reportDialog" class="report-dialog">
-    <form method="dialog" class="dialog-close"><button class="btn" aria-label="Close">✕ Close</button></form>
+    <form method="dialog" class="dialog-close"><span id="caseProgress" class="muted"></span><button class="btn" aria-label="Close">✕ Close</button></form>
     <div id="reportDialogBody"></div>
   </dialog>
   <div id="toasts" class="toasts"></div>

@@ -542,6 +542,29 @@ describe('appeals', () => {
   });
 });
 
+describe('case history', () => {
+  it('shows earlier reports against the same device', async () => {
+    const { port } = await boot();
+    const ip = nextIp();
+    let device: string | undefined;
+    for (let i = 0; i < 2; i++) {
+      const offender = await client(port, ip, device);
+      device = offender.device;
+      const victim = await client(port);
+      const m = once(offender, 'matched');
+      offender.emit('search', {});
+      await once(offender, 'searching');
+      victim.emit('search', {});
+      await m;
+      await emitAck(victim, 'report', { reason: i ? 'harassment' : 'spam' });
+      closeClients();
+    }
+    const reports = await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json();
+    const latest = reports.find((r: { reason: string }) => r.reason === 'harassment');
+    expect(latest.history).toEqual([expect.objectContaining({ reason: 'spam', status: 'open' })]);
+  });
+});
+
 describe('escalation', () => {
   it('a dismissed report no longer counts toward a cooldown', async () => {
     const { port } = await boot();

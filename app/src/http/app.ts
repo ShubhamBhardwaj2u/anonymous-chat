@@ -175,6 +175,8 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
     ...r,
     appeals: await store.getAppeals(r.appealIds ?? []),
     pairBlocked: await store.isPairBlocked(r.reporterDevice, r.reportedDevice),
+    /** Other reports against the same device in the retention window. */
+    history: (await store.reportsAgainst(r.reportedDevice)).filter((h) => h.id !== r.id),
   });
   admin.get('/reports', async (_req, res) => {
     res.json(await Promise.all((await store.listOpenReports(200)).map(withContext)));

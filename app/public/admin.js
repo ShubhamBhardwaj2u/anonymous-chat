@@ -78,40 +78,84 @@ function appealView(a) {
     el('div', { className: 'appeal-text', textContent: `“${a.text}”` }));
 }
 
+const reasonPill = (r) => el('span', { className: `pill ${r.priority || ''}`, textContent: (REASON_LABEL[r.reason] || r.reason).toUpperCase() });
+const SEVERE = new Set(['underage', 'illegal']);
+const section = (title, ...body) => el('section', { className: 'case-section' }, el('h4', { textContent: title }), ...body);
+
+/** Is there still a decision to make on this case? */
+const caseOpen = (r) => r.status === 'open' || (r.appeals || []).some((a) => a.status === 'open');
+
+/** One line of a queue: enough to triage, the rest is behind Open case. */
+function caseRow(r, onOpen) {
+  const appealed = (r.appeals || []).some((a) => a.status === 'open');
+  const lastReported = [...r.transcript].reverse().find((l) => l.by === 'reported');
+  const snippet = r.details ? `Reporter: “${r.details}”` : lastReported ? `Said: “${lastReported.text}”` : 'No messages were exchanged.';
+  return el('div', { className: `case-row ${r.priority}` },
+    el('div', { className: 'case-main' },
+      el('div', { className: 'pills' },
+        reasonPill(r),
+        appealed ? el('span', { className: 'pill appealed', textContent: '⚖️ Appealed' }) : null,
+        r.distinctReporters24h > 1 ? el('span', { className: 'pill', textContent: `${r.distinctReporters24h} reporters` }) : null,
+        r.history?.length ? el('span', { className: 'pill repeat', textContent: `↻ ${r.history.length} earlier report${r.history.length > 1 ? 's' : ''}` }) : null,
+        r.source === 'filter' ? el('span', { className: 'pill', textContent: 'auto-filter' }) : null),
+      el('div', { className: 'case-snippet', textContent: snippet }),
+      el('div', { className: 'appeal-meta muted' }, idChip('device', r.reportedDevice), el('span', { textContent: `${when(r.createdAt)} · ${r.autoAction}` }))),
+    el('div', { className: 'actions' }, btn('Open case', 'btn-primary', onOpen)));
+}
+
 /**
- * One report with all its context: who, why, what was said, what the system did, appeals.
- * `actions` = the moderation buttons to show under it (none in read-only views).
+ * The full case: what happened, what the system did, the appeal, earlier reports, and the decision.
+ * `actions` = the decision bar (null for a closed case).
  */
 function reportView(r, actions = null) {
-  const status = r.status === 'open' ? '' : el('span', { className: 'pill', textContent: `${r.status}${r.resolution ? `: ${r.resolution}` : ''}` });
+  const status = r.status === 'open' ? null : el('span', { className: 'pill', textContent: `${r.status}${r.resolution ? `: ${r.resolution}` : ''}` });
   return el('article', { className: `report ${r.priority}` },
     el('header', {},
       el('div', { className: 'pills' },
-        el('span', { className: `pill ${r.priority}`, textContent: (REASON_LABEL[r.reason] || r.reason).toUpperCase() }),
+        reasonPill(r),
         el('span', { className: 'pill', textContent: `${r.distinctReporters24h} reporter(s) / 24h` }),
         el('span', { className: 'pill', textContent: r.source === 'filter' ? 'auto-filter' : 'user report' }),
         status,
         el('span', { className: 'muted', textContent: when(r.createdAt) })),
       el('div', { className: 'who-ids' },
         el('span', { className: 'muted', textContent: 'Reported ' }), idChip('device', r.reportedDevice), idChip('ip', r.reportedIp))),
-    r.details ? el('p', { textContent: `Reporter wrote: “${r.details}”` }) : '',
-    el('p', { className: 'muted', textContent: `Automatic action: ${r.autoAction}${r.pairBlocked ? ' · pair still blocked' : ''}` }),
-    transcriptView(r),
-    ...(r.appeals || []).map(appealView),
-    actions || '');
+    SEVERE.has(r.reason)
+      ? el('div', { className: 'case-warning', textContent: '⚠️ Child-safety / illegal case. If there is sexual content involving a minor: ban permanently, do not dismiss, and follow Runbook 3.5 (preserve evidence, report to the authorities).' })
+      : null,
+    section('What happened',
+      r.details ? el('p', { className: 'quote', textContent: `Reporter wrote: “${r.details}”` }) : null,
+      transcriptView(r)),
+    section('What the system did',
+      el('p', { className: 'muted', textContent: `${r.autoAction}${r.pairBlocked ? ' · these two are not matched again for 24h' : ''}` })),
+    (r.appeals || []).length ? section('Appeal', ...r.appeals.map(appealView)) : null,
+    r.history?.length
+      ? section(`Earlier reports against this device (${r.history.length})`,
+        el('div', { className: 'history' }, ...r.history.map((h) => el('button', {
+          type: 'button', className: 'history-item', title: 'Open that case', onclick: () => openCase(h.id),
+        }, reasonPill(h), el('span', { className: 'muted', textContent: `${when(h.createdAt)} · ${h.status}${h.resolution ? `: ${h.resolution}` : ''}` })))))
+      : null,
+    actions);
 }
 
-/** Is there still a decision to make on this case? */
-const caseOpen = (r) => r.status === 'open' || (r.appeals || []).some((a) => a.status === 'open');
-
-/** The case pop-up, used from the Appeals and Bans tabs: same card, same actions as the Reports tab. */
-async function openCase(id) {
+/**
+ * The case screen. Opened from any tab; the decision bar is the same everywhere.
+ * When opened from a queue, deciding moves straight on to the next case in it.
+ */
+async function openCase(id, queue = []) {
   let r;
   try { r = await api(`/reports/${id}`); } catch (e) { return toast(e.message === 'HTTP 404' ? 'That report has expired (kept 30 days).' : `Failed: ${e.message}`); }
   const dlg = $('reportDialog');
-  const after = () => { dlg.close(); loaders[current](); refreshBadges(); };
+  const rest = queue.filter((q) => q !== id);
+  const after = () => {
+    loaders[current]();
+    refreshBadges();
+    if (rest.length) openCase(rest[0], rest);
+    else { dlg.close(); toast('🎉 Queue done'); }
+  };
+  $('caseProgress').textContent = queue.length ? `${queue.length - rest.length} of ${queue.length} in this list` : '';
   $('reportDialogBody').replaceChildren(reportView(r, caseOpen(r) ? reportActions(r, after) : null));
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
+  dlg.scrollTop = 0;
 }
 
 // ------------------------------------------------------------------ overview
@@ -139,8 +183,7 @@ async function loadOverview() {
 }
 
 // ------------------------------------------------------------------- reports
-async function resolve(id, action, minutes = null, includeIp = false, after = () => { loaders[current](); refreshBadges(); }) {
-  const note = action === 'dismiss' ? '' : prompt('Optional note for the audit trail:') ?? '';
+async function resolve(id, action, minutes = null, includeIp = false, note = '', after = () => { loaders[current](); refreshBadges(); }) {
   await api(`/reports/${id}/resolve`, { method: 'POST', body: JSON.stringify({ action, minutes, includeIp, note }) });
   toast(action === 'ban' ? 'User banned' : action === 'unban_and_dismiss' ? 'False report undone' : 'Case closed');
   after();
@@ -157,35 +200,56 @@ function reportActions(r, after) {
   // Bans hit the device. Ticking this also bans the IP for up to an hour: use it for
   // severe cases only, since one mobile IP can be shared by thousands of people.
   const ipBox = el('input', { type: 'checkbox' });
-  const withIp = () => ipBox.checked;
+  const note = el('input', { type: 'text', className: 'note', maxLength: 500, placeholder: 'Note for the record (optional): why you decided this' });
   const appealed = (r.appeals || []).some((a) => a.status === 'open');
-  const go = (action, minutes, ip) => resolve(r.id, action, minutes, ip, after);
-  return el('div', { className: 'decision' },
-    el('div', { className: 'actions' },
-      el('button', {
-        className: 'btn',
-        textContent: appealed ? 'Reject appeal & close' : 'Close, no further action',
-        title: 'Any automatic cooldown runs out on its own. The report stops counting toward future cooldowns.',
-        onclick: () => go('dismiss'),
-      }),
-      el('button', {
-        className: 'btn',
-        textContent: appealed ? 'Accept appeal: false report' : 'False report: undo everything',
-        title: 'Lifts the bans and the pair block this report caused, and removes it from the escalation count',
-        onclick: () => go('unban_and_dismiss'),
-      })),
-    el('div', { className: 'actions' },
-      btn('Ban 24h', 'btn-danger', () => go('ban', 1440, withIp())),
-      btn('Ban 7d', 'btn-danger', () => go('ban', 10080, withIp())),
-      btn('Ban permanently', 'btn-danger', () => confirm('Permanent ban?') && go('ban', null, withIp())),
-      el('label', { className: 'muted ipbox', title: 'IP bans are capped at 1 hour: an IP can be shared by many people' }, ipBox, ' also ban IP (max 1h)')));
+  const go = (action, minutes = null) => resolve(r.id, action, minutes, ipBox.checked, note.value.trim(), after);
+  return el('div', { className: 'decision-wrap' },
+    el('h4', { textContent: 'Decision' }),
+    note,
+    el('div', { className: 'decision' },
+      el('div', { className: 'actions' },
+        el('button', {
+          className: 'btn',
+          textContent: appealed ? 'Reject appeal & close' : 'Close, no further action',
+          title: 'Any automatic cooldown runs out on its own. The report stops counting toward future cooldowns.',
+          onclick: () => go('dismiss'),
+        }),
+        el('button', {
+          className: 'btn',
+          textContent: appealed ? 'Accept appeal: false report' : 'False report: undo everything',
+          title: 'Lifts the bans and the pair block this report caused, and removes it from the escalation count',
+          onclick: () => go('unban_and_dismiss'),
+        })),
+      el('div', { className: 'actions' },
+        btn('Ban 24h', 'btn-danger', () => go('ban', 1440)),
+        btn('Ban 7d', 'btn-danger', () => go('ban', 10080)),
+        btn('Ban permanently', 'btn-danger', () => confirm('Permanent ban?') && go('ban', null)),
+        el('label', { className: 'muted ipbox', title: 'IP bans are capped at 1 hour: an IP can be shared by many people' }, ipBox, ' also ban IP (max 1h)'))));
 }
+
+let reportFilter = 'all';
+const REPORT_FILTERS = {
+  all: ['All', () => true],
+  high: ['High priority', (r) => r.priority === 'high'],
+  appealed: ['Appealed', (r) => (r.appeals || []).some((a) => a.status === 'open')],
+  repeat: ['Repeat offenders', (r) => (r.history || []).length > 0],
+};
 
 async function loadReports() {
   const reports = await api('/reports');
   $('reportCount').textContent = reports.length || '';
-  if (!reports.length) return $('reportList').replaceChildren(el('p', { className: 'muted', textContent: '🎉 No open reports.' }));
-  $('reportList').replaceChildren(...reports.map((r) => reportView(r, reportActions(r))));
+  $('reportFilters').replaceChildren(...Object.entries(REPORT_FILTERS).map(([key, [label, fn]]) => el('button', {
+    type: 'button',
+    className: `chip${reportFilter === key ? ' active' : ''}`,
+    textContent: `${label} (${reports.filter(fn).length})`,
+    onclick: () => { reportFilter = key; loadReports(); },
+  })));
+  const shown = reports.filter(REPORT_FILTERS[reportFilter][1]);
+  if (!shown.length) {
+    return $('reportList').replaceChildren(el('p', { className: 'muted', textContent: reports.length ? 'Nothing in this filter.' : '🎉 No open reports.' }));
+  }
+  const queue = shown.map((r) => r.id);
+  $('reportList').replaceChildren(...shown.map((r) => caseRow(r, () => openCase(r.id, queue))));
 }
 
 // ------------------------------------------------------------------- appeals
@@ -214,7 +278,7 @@ async function loadAppeals() {
           el('span', { textContent: `${a.banActive ? remaining(a.ban.until) : 'ban already over'} · appealed ${when(a.createdAt)}` }))),
       el('div', { className: 'actions' },
         a.report
-          ? btn('Open case', 'btn-primary', () => openCase(a.report.id))
+          ? btn('Open case', 'btn-primary', () => openCase(a.report.id, appeals.filter((x) => x.report).map((x) => x.report.id)))
           : a.reportId
             ? [el('span', { className: 'muted', textContent: 'report expired · ' }), btn('Lift ban', '', () => decideAppeal(a.id, 'accept')), btn('Keep ban', 'btn-danger', () => decideAppeal(a.id, 'reject'))]
             : [el('span', { className: 'muted', textContent: 'manual ban · ' }), btn('Lift ban', '', () => decideAppeal(a.id, 'accept')), btn('Keep ban', 'btn-danger', () => decideAppeal(a.id, 'reject'))]))),
@@ -222,30 +286,41 @@ async function loadAppeals() {
 }
 
 // ---------------------------------------------------------------------- bans
+/** Lift a ban set by hand (bans from a report are decided on their case). */
+async function liftBan(b) {
+  if (!confirm(`Lift this ${b.kind} ban?`)) return;
+  await api(`/bans/${b.kind}/${b.id}`, { method: 'DELETE' });
+  toast('Ban lifted');
+  loadBans();
+}
+
 async function loadBans() {
   const bans = await api('/bans');
-  bans.sort((a, b) => b.createdAt - a.createdAt);
+  // One row per case: a severe report bans the device AND the IP, which is one decision.
+  const rows = [];
+  const byReport = new Map();
+  for (const b of bans.sort((x, y) => y.createdAt - x.createdAt)) {
+    if (!b.reportId) { rows.push([b]); continue; }
+    if (!byReport.has(b.reportId)) { byReport.set(b.reportId, []); rows.push(byReport.get(b.reportId)); }
+    byReport.get(b.reportId).push(b);
+  }
+  const order = (x) => (x.kind === 'device' ? 0 : 1);
+  rows.forEach((g) => g.sort((x, y) => order(x) - order(y)));
   $('banList').replaceChildren(
-    ...bans.map((b) =>
-      el('tr', {},
-        el('td', {}, idChip(b.kind, b.id)),
+    ...rows.map((g) => {
+      const b = g[0];
+      const ends = g.map((x) => (g.length > 1 ? `${x.kind === 'ip' ? 'IP' : 'device'}: ` : '') + remaining(x.until)).join(' · ');
+      return el('tr', {},
+        el('td', {}, el('div', { className: 'who-ids' }, ...g.map((x) => idChip(x.kind, x.id)))),
         el('td', { textContent: b.reason }),
-        el('td', { textContent: b.source }),
+        el('td', { textContent: b.source === 'auto' ? 'automatic' : b.source === 'admin' ? 'moderator' : b.source }),
         el('td', { textContent: when(b.createdAt) }),
-        el('td', { title: b.until ? when(b.until) : '', textContent: remaining(b.until) }),
-        // A ban caused by a report is decided on its case, so the report, appeal and ban never disagree.
-        // Only bans set by hand (no report) are lifted here.
+        el('td', { title: g.map((x) => when(x.until)).join(' / '), textContent: ends }),
         el('td', { className: 'actions' },
-          b.reportId
-            ? btn('Open case', '', () => openCase(b.reportId))
-            : btn('Lift ban', '', async () => {
-              if (!confirm(`Lift this ${b.kind} ban?`)) return;
-              await api(`/bans/${b.kind}/${b.id}`, { method: 'DELETE' });
-              toast('Ban lifted');
-              loadBans();
-            })))),
+          b.reportId ? btn('Open case', 'btn-primary', () => openCase(b.reportId)) : btn('Lift ban', '', () => liftBan(b))));
+    }),
   );
-  if (!bans.length) $('banList').append(el('tr', {}, el('td', { colSpan: 6, className: 'muted', textContent: 'No active bans.' })));
+  if (!rows.length) $('banList').append(el('tr', {}, el('td', { colSpan: 6, className: 'muted', textContent: 'No active bans.' })));
 }
 
 // ------------------------------------------------------------------ feedback

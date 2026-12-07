@@ -5,11 +5,12 @@ import type { Config } from '../config.js';
 import { ContentFilter, normaliseTags } from '../core/filter.js';
 import { clientIp, hashIp } from '../core/ip.js';
 import { metrics } from '../core/metrics.js';
-import { verifyPass } from '../core/pass.js';
+import { readPass } from '../core/pass.js';
 import {
   REPORT_REASONS,
   SEVERE_REASONS,
   type Ban,
+  type BanTarget,
   type ReportReason,
   type Store,
   type TranscriptLine,
@@ -19,25 +20,31 @@ type EndReason = 'skip' | 'disconnect' | 'idle' | 'report' | 'banned' | 'filter'
 
 interface SocketData {
   ip: string;
+  dev: string;
   tags: string[];
   recent: string[];
   msgTimes: number[];
   lastTyping: number;
   lastActive: number;
+  lastTouch: number;
   searchStartedAt: number;
-  chatStartedAt: number;
   fallbackTimer?: NodeJS.Timeout;
+  /** Resolves once the session exists in Redis. Every handler waits for it. */
+  ready: Promise<void>;
 }
 
 type Ack = (res: { ok: boolean; error?: string; ts?: number }) => void;
 const noAck: Ack = () => {};
 
 /**
- * Escalating cooldown, in minutes, by how many *different* people reported
- * the same user in the last 24h. One report alone never bans (a single angry
+ * Escalating cooldown, in minutes, by how many *different* devices reported
+ * the same device in the last 24h. One report alone never bans (a single angry
  * user cannot get someone banned), but the pair is never matched again.
  */
 const ESCALATION_MINUTES = [0, 0, 15, 60, 360, 1440];
+
+/** Refresh the Redis session TTL at most this often per socket. */
+const TOUCH_EVERY_MS = 60_000;
 
 export class ChatService {
   readonly nodeId = randomUUID();
@@ -56,8 +63,11 @@ export class ChatService {
 
   start(): void {
     this.io.use((socket, next) => void this.authenticate(socket, next));
-    this.io.on('connection', (socket) => void this.onConnection(socket));
-    this.sweepTimer = setInterval(() => void this.sweep().catch((e) => this.log.error(e, 'sweep failed')), 15_000);
+    this.io.on('connection', (socket) => this.onConnection(socket));
+    this.sweepTimer = setInterval(
+      () => void this.sweep().catch((e) => this.log.error(e, 'sweep failed')),
+      this.cfg.SWEEP_INTERVAL_MS,
+    );
     this.heartbeatTimer = setInterval(() => void this.heartbeat(), 5_000);
     void this.heartbeat();
   }
@@ -79,23 +89,28 @@ export class ChatService {
     try {
       if (this.draining) return fail('restarting');
       const ip = this.ipOf(socket);
-      if (!verifyPass(socket.handshake.auth?.pass, this.cfg.IP_HASH_SECRET, ip)) return fail('no_pass');
-      const ban = await this.store.getBan(ip);
+      const pass = readPass(socket.handshake.auth?.pass, this.cfg.SESSION_SECRET, ip);
+      if (!pass) return fail('no_pass');
+      const ban = await this.store.activeBan(pass.dev, ip);
       if (ban) return fail('banned', { until: ban.until, reason: ban.reason });
-      const n = await this.store.incrConnections(ip);
-      if (n > this.cfg.MAX_CONNECTIONS_PER_IP) {
-        await this.store.decrConnections(ip);
+
+      const perDevice = await this.store.incrConnections('d', pass.dev);
+      const perIp = await this.store.incrConnections('i', ip);
+      if (perDevice > this.cfg.MAX_CONNECTIONS_PER_DEVICE || perIp > this.cfg.MAX_CONNECTIONS_PER_IP) {
+        await this.store.decrConnections('d', pass.dev);
+        await this.store.decrConnections('i', ip);
         return fail('too_many_connections');
       }
-      (socket.data as SocketData) = {
+      (socket.data as Partial<SocketData>) = {
         ip,
+        dev: pass.dev,
         tags: [],
         recent: [],
         msgTimes: [],
         lastTyping: 0,
         lastActive: Date.now(),
+        lastTouch: Date.now(),
         searchStartedAt: 0,
-        chatStartedAt: 0,
       };
       next();
     } catch (err) {
@@ -106,24 +121,43 @@ export class ChatService {
 
   // ------------------------------------------------------------ connection
 
-  private async onConnection(socket: Socket): Promise<void> {
+  /**
+   * Handlers are registered synchronously, before any await. Socket.IO does not
+   * buffer events for listeners that do not exist yet, so registering them after
+   * the Redis setup used to drop a 'search' sent the instant the socket connected.
+   */
+  private onConnection(socket: Socket): void {
     const data = socket.data as SocketData;
     metrics.connections.inc();
     this.online++;
-    await socket.join(`ip:${data.ip}`);
-    await this.store.createSession(socket.id, data.ip);
-    void this.store.visitor(data.ip);
-    this.heartbeatSoon();
+    data.ready = (async () => {
+      await socket.join([`dev:${data.dev}`, `ip:${data.ip}`]);
+      await this.store.createSession(socket.id, data.ip, data.dev);
+      void this.store.visitor(data.dev);
+      this.heartbeatSoon();
+    })();
+    data.ready.catch((err) => {
+      this.log.error({ err }, 'session setup failed');
+      socket.disconnect(true);
+    });
 
     // Every handler is wrapped: a malformed payload must never crash the server.
     const on = (event: string, fn: (...args: any[]) => Promise<void>) => {
       socket.on(event, (...args: unknown[]) => {
         data.lastActive = Date.now();
-        fn(...args).catch((err: unknown) => {
-          this.log.error({ err, event }, 'handler error');
-          const ack = args.find((a) => typeof a === 'function') as Ack | undefined;
-          ack?.({ ok: false, error: 'server_error' });
-        });
+        data.ready
+          .then(() => {
+            if (Date.now() - data.lastTouch > TOUCH_EVERY_MS) {
+              data.lastTouch = Date.now();
+              void this.store.touchSession(socket.id);
+            }
+            return fn(...args);
+          })
+          .catch((err: unknown) => {
+            this.log.error({ err, event }, 'handler error');
+            const ack = args.find((a) => typeof a === 'function') as Ack | undefined;
+            ack?.({ ok: false, error: 'server_error' });
+          });
       });
     };
 
@@ -142,36 +176,55 @@ export class ChatService {
       this.heartbeatSoon();
       clearTimeout(data.fallbackTimer);
       void (async () => {
+        await data.ready.catch(() => {}); // never clean up before the session exists
         await this.endChat(socket.id, 'disconnect');
         await this.store.deleteSession(socket.id);
-        await this.store.decrConnections(data.ip);
+        await this.store.decrConnections('d', data.dev);
+        await this.store.decrConnections('i', data.ip);
       })().catch((err) => this.log.error({ err }, 'disconnect cleanup failed'));
     });
   }
 
   // ---------------------------------------------------------------- search
 
+  /** The client is waiting on a spinner: every search must end in an answer. */
+  private rejectSearch(socket: Socket, code: string, message: string): void {
+    metrics.rejected.inc({ reason: `search_${code}` });
+    socket.emit('search_rejected', { code, message });
+  }
+
   private async onSearch(socket: Socket, payload: unknown): Promise<void> {
     const data = socket.data as SocketData;
-    const ban = await this.store.getBan(data.ip);
+    const ban = await this.store.activeBan(data.dev, data.ip);
     if (ban) return this.notifyBanned(socket.id, ban);
-    if (!(await this.store.hit('search', data.ip, this.cfg.SEARCHES_PER_MINUTE_PER_IP, 60))) {
-      metrics.rejected.inc({ reason: 'search_rate' });
-      socket.emit('notice', { code: 'slow_down', message: 'You are skipping too fast. Take a breath and try again in a moment.' });
-      return;
+    const okDevice = await this.store.hit('search:d', data.dev, this.cfg.SEARCHES_PER_MINUTE_PER_DEVICE, 60);
+    const okIp = await this.store.hit('search:i', data.ip, this.cfg.SEARCHES_PER_MINUTE_PER_IP, 60);
+    if (!okDevice || !okIp) {
+      return this.rejectSearch(socket, 'slow_down', 'You are skipping too fast. Take a breath and try again in a moment.');
     }
     const tags = normaliseTags((payload as { interests?: unknown } | undefined)?.interests);
     data.tags = tags;
     data.searchStartedAt = Date.now();
     clearTimeout(data.fallbackTimer);
 
-    const res = await this.store.search(socket.id, {
-      mode: 'start',
+    const opts = {
+      mode: 'start' as const,
       tags,
       allowRandom: tags.length === 0 || this.cfg.INTEREST_FALLBACK_SECONDS === 0,
-      allowSameIp: this.cfg.ALLOW_SAME_IP_MATCH,
-    });
-    if (res.kind === 'invalid') return; // already searching / chatting: ignore double clicks
+      allowSameDevice: this.cfg.ALLOW_SAME_DEVICE_MATCH,
+    };
+    let res = await this.store.search(socket.id, opts);
+    if (res.kind === 'missing') {
+      // The Redis session expired (or Redis was restored): rebuild it and retry once.
+      await this.store.createSession(socket.id, data.ip, data.dev);
+      res = await this.store.search(socket.id, opts);
+    }
+    if (res.kind === 'invalid' || res.kind === 'missing') {
+      const sess = await this.store.getSession(socket.id);
+      if (sess?.state === 'SEARCHING') socket.emit('searching', { interests: tags }); // double click: still searching
+      else if (sess?.state !== 'CONNECTED') this.rejectSearch(socket, 'retry', 'Could not start a search. Please try again.');
+      return;
+    }
     void this.store.stat('searches');
     socket.emit('searching', { interests: tags });
 
@@ -180,12 +233,7 @@ export class ChatService {
     if (tags.length && this.cfg.INTEREST_FALLBACK_SECONDS > 0) {
       data.fallbackTimer = setTimeout(() => {
         void (async () => {
-          const retry = await this.store.search(socket.id, {
-            mode: 'retry',
-            tags,
-            allowRandom: true,
-            allowSameIp: this.cfg.ALLOW_SAME_IP_MATCH,
-          });
+          const retry = await this.store.search(socket.id, { ...opts, mode: 'retry', allowRandom: true });
           if (retry.kind === 'matched') await this.onMatched(socket.id, retry.partner, retry.common);
           else if (retry.kind === 'queued') socket.emit('notice', { code: 'fallback', message: 'No one with your interests right now. Looking for anyone…' });
         })().catch((err) => this.log.error({ err }, 'fallback search failed'));
@@ -206,7 +254,7 @@ export class ChatService {
     const payload = { interests: common, at: Date.now() };
     this.io.to(sid).emit('matched', payload);
     this.io.to(partner).emit('matched', payload);
-    this.log.debug({ sid, partner, interest: common.length > 0 }, 'matched');
+    this.log.debug({ interest: common.length > 0 }, 'matched');
   }
 
   private async onCancel(socket: Socket): Promise<void> {
@@ -269,7 +317,6 @@ export class ChatService {
     this.io.to(sess.partner).emit('message', { text: verdict.text, ts });
     metrics.messages.inc();
     void this.store.stat('messages');
-    void this.store.touchSession(socket.id);
     ack({ ok: true, ts });
   }
 
@@ -290,7 +337,9 @@ export class ChatService {
     const reason: ReportReason = REPORT_REASONS.includes(p.reason as ReportReason) ? (p.reason as ReportReason) : 'other';
     const details = typeof p.details === 'string' ? p.details.slice(0, 500) : '';
 
-    if (!(await this.store.hit('report', data.ip, this.cfg.REPORTS_PER_HOUR_PER_IP, 3600))) {
+    const okDevice = await this.store.hit('report:d', data.dev, this.cfg.REPORTS_PER_HOUR_PER_DEVICE, 3600);
+    const okIp = await this.store.hit('report:i', data.ip, this.cfg.REPORTS_PER_HOUR_PER_IP, 3600);
+    if (!okDevice || !okIp) {
       metrics.rejected.inc({ reason: 'report_rate' });
       return ack({ ok: false, error: 'rate_limited' });
     }
@@ -303,18 +352,18 @@ export class ChatService {
     if (!chat || (chat.a !== socket.id && chat.b !== socket.id)) return ack({ ok: false, error: 'no_chat' });
     if (!(await this.store.claimReport(chatId, socket.id))) return ack({ ok: false, error: 'already_reported' });
 
-    const reportedSid = chat.a === socket.id ? chat.b : chat.a;
-    const reportedIp = chat.a === socket.id ? chat.ipB : chat.ipA;
+    const iAmA = chat.a === socket.id;
 
     // End the chat first so the reporter is safe immediately.
     if (sess?.state === 'CONNECTED' && sess.chat === chatId) await this.endChat(socket.id, 'report');
 
-    await this.store.blockPair(data.ip, reportedIp);
+    await this.store.blockPair(data.dev, iAmA ? chat.devB : chat.devA);
     await this.fileReport({
       reporterIp: data.ip,
+      reporterDevice: data.dev,
       reporterSid: socket.id,
-      reportedIp,
-      reportedSid,
+      reportedIp: iAmA ? chat.ipB : chat.ipA,
+      reportedDevice: iAmA ? chat.devB : chat.devA,
       chatId,
       reason,
       details,
@@ -328,15 +377,15 @@ export class ChatService {
     const data = socket.data as SocketData;
     const chat = await this.store.getChat(chatId);
     if (!chat) return;
-    const otherSid = chat.a === socket.id ? chat.b : chat.a;
-    const otherIp = chat.a === socket.id ? chat.ipB : chat.ipA;
+    const iAmA = chat.a === socket.id;
     await this.endChat(socket.id, 'filter');
     if (!(await this.store.claimReport(chatId, 'filter'))) return;
     await this.fileReport({
-      reporterIp: otherIp,
-      reporterSid: otherSid,
+      reporterIp: iAmA ? chat.ipB : chat.ipA,
+      reporterDevice: iAmA ? chat.devB : chat.devA,
+      reporterSid: iAmA ? chat.b : chat.a,
       reportedIp: data.ip,
-      reportedSid: socket.id,
+      reportedDevice: data.dev,
       chatId,
       reason: severe ? 'illegal' : 'spam',
       details: `Automatic: matched /${term}/ in message: ${raw.slice(0, 300)}`,
@@ -346,17 +395,17 @@ export class ChatService {
 
   private async fileReport(r: {
     reporterIp: string;
+    reporterDevice: string;
     reporterSid: string;
     reportedIp: string;
-    reportedSid: string;
+    reportedDevice: string;
     chatId: string;
     reason: ReportReason;
     details: string;
     source: 'user' | 'filter';
   }): Promise<void> {
     const severe = SEVERE_REASONS.has(r.reason);
-    // Filter hits are certain (not one user's opinion), so they count as a confirmed report.
-    const distinct = await this.store.recordReportAgainst(r.reportedIp, r.reporterIp);
+    const distinct = await this.store.recordReportAgainst(r.reportedDevice, r.reporterDevice);
     let minutes = ESCALATION_MINUTES[Math.min(distinct, ESCALATION_MINUTES.length - 1)] ?? 0;
     if (severe) minutes = Math.max(minutes, 60);
 
@@ -368,8 +417,16 @@ export class ChatService {
 
     let autoAction = 'pair blocked 24h';
     if (minutes > 0) {
-      await this.applyBan(r.reportedIp, minutes, `Reported (${r.reason})`, 'auto');
-      autoAction = `cooldown ${minutes}m`;
+      const reason = `Reported (${r.reason})`;
+      await this.applyBan({ kind: 'device', id: r.reportedDevice }, minutes, reason, 'auto');
+      autoAction = `device cooldown ${minutes}m`;
+      // Severe cases also hit the IP (so clearing browser data doesn't help), but only briefly:
+      // one IP can be thousands of innocent people on a mobile network.
+      if (severe) {
+        const ipMinutes = Math.min(minutes, this.cfg.IP_BAN_MAX_MINUTES);
+        await this.applyBan({ kind: 'ip', id: r.reportedIp }, ipMinutes, reason, 'auto');
+        autoAction += ` + IP ${ipMinutes}m`;
+      }
     }
     await this.store.createReport(
       {
@@ -379,6 +436,8 @@ export class ChatService {
         priority: severe || distinct >= 4 || r.source === 'filter' ? 'high' : 'normal',
         reporterIp: r.reporterIp,
         reportedIp: r.reportedIp,
+        reporterDevice: r.reporterDevice,
+        reportedDevice: r.reportedDevice,
         chatId: r.chatId,
         distinctReporters24h: distinct,
         autoAction,
@@ -393,12 +452,13 @@ export class ChatService {
 
   // ------------------------------------------------------------------ bans
 
-  /** Ban an IP hash and kick every socket it has open, on every instance. */
-  async applyBan(ip: string, minutes: number | null, reason: string, source: Ban['source']): Promise<Ban> {
-    const ban = await this.store.ban(ip, minutes, reason, source);
+  /** Ban a device or IP and kick every socket it has open, on every instance. */
+  async applyBan(target: BanTarget, minutes: number | null, reason: string, source: Ban['source']): Promise<Ban> {
+    const ban = await this.store.ban(target, minutes, reason, source);
     metrics.bans.inc({ source });
     void this.store.stat('bans');
-    const sockets = await this.io.in(`ip:${ip}`).fetchSockets();
+    const room = target.kind === 'device' ? `dev:${target.id}` : `ip:${target.id}`;
+    const sockets = await this.io.in(room).fetchSockets();
     for (const s of sockets) {
       await this.endChat(s.id, 'banned');
       this.notifyBanned(s.id, ban);
@@ -436,14 +496,19 @@ export class ChatService {
   /** Close idle chats and stale searches for sockets on this instance. */
   private async sweep(): Promise<void> {
     const now = Date.now();
+    const chatIdle = this.cfg.CHAT_IDLE_TIMEOUT_SECONDS * 1000;
+    const searchIdle = this.cfg.SEARCH_TIMEOUT_SECONDS * 1000;
     for (const socket of this.io.sockets.sockets.values()) {
       const data = socket.data as SocketData;
-      const idleFor = (now - data.lastActive) / 1000;
-      if (idleFor < Math.min(this.cfg.CHAT_IDLE_TIMEOUT_SECONDS, this.cfg.SEARCH_TIMEOUT_SECONDS)) continue;
+      const idleFor = now - data.lastActive;
+      if (idleFor < Math.min(chatIdle, searchIdle)) continue;
       const sess = await this.store.getSession(socket.id);
-      if (sess?.state === 'CONNECTED' && idleFor >= this.cfg.CHAT_IDLE_TIMEOUT_SECONDS) {
+      if (sess?.state === 'CONNECTED' && idleFor >= chatIdle) {
+        // Someone who is only reading is not idle: count the partner's messages too.
+        const chat = sess.chat ? await this.store.getChat(sess.chat) : null;
+        if (chat && now - chat.last < chatIdle) continue;
         await this.endChat(socket.id, 'idle');
-      } else if (sess?.state === 'SEARCHING' && idleFor >= this.cfg.SEARCH_TIMEOUT_SECONDS) {
+      } else if (sess?.state === 'SEARCHING' && idleFor >= searchIdle) {
         await this.endChat(socket.id, 'idle');
         socket.emit('notice', { code: 'search_timeout', message: 'Search stopped after a while with no match. Press New chat to try again.' });
       }

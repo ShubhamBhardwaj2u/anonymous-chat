@@ -16,6 +16,15 @@ async function api(path, opts = {}) {
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(opts.headers || {}) },
   });
   if (res.status === 401 || res.status === 404) { logout(); throw new Error('unauthorized'); }
+  if (res.status === 403 || res.status === 429) {
+    const body = await res.json().catch(() => ({}));
+    const msg = {
+      weak_admin_token: 'ADMIN_TOKEN is too short to use over the internet. Set one of 32+ characters and restart.',
+      locked_out: 'Too many wrong tokens from this network. Try again in an hour.',
+    }[body.error] || 'Too many requests. Slow down.';
+    logout(msg);
+    throw new Error('unauthorized');
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -50,9 +59,9 @@ async function loadOverview() {
 }
 
 // ------------------------------------------------------------------- reports
-async function resolve(id, action, minutes = null) {
+async function resolve(id, action, minutes = null, includeIp = false) {
   const note = action === 'dismiss' ? '' : prompt('Optional note for the audit trail:') ?? '';
-  await api(`/reports/${id}/resolve`, { method: 'POST', body: JSON.stringify({ action, minutes, note }) });
+  await api(`/reports/${id}/resolve`, { method: 'POST', body: JSON.stringify({ action, minutes, includeIp, note }) });
   toast(action === 'ban' ? 'User banned' : 'Report closed');
   loadReports();
 }
@@ -69,6 +78,10 @@ async function loadReports() {
         tx.append(el('div', { className: l.by }, el('span', { className: 'who', textContent: l.by === 'reported' ? 'Reported:' : 'Reporter:' }), l.text));
       }
       const btn = (label, cls, fn) => el('button', { className: `btn ${cls}`, textContent: label, onclick: fn });
+      // Bans hit the device. Ticking this also bans the IP for up to an hour: use it for
+      // severe cases only, since one mobile IP can be shared by thousands of people.
+      const ipBox = el('input', { type: 'checkbox' });
+      const withIp = () => ipBox.checked;
       return el('article', { className: `report ${r.priority}` },
         el('header', {},
           el('div', {},
@@ -76,16 +89,17 @@ async function loadReports() {
             el('span', { className: 'pill', textContent: `${r.distinctReporters24h} reporter(s) / 24h` }), ' ',
             el('span', { className: 'pill', textContent: r.source === 'filter' ? 'auto-filter' : 'user report' }), ' ',
             el('span', { className: 'muted', textContent: when(r.createdAt) })),
-          el('code', { textContent: r.reportedIp, title: 'Reported user (IP hash)' })),
+          el('code', { textContent: `device ${r.reportedDevice?.slice(0, 12) ?? '?'}…`, title: `Device ${r.reportedDevice}\nIP hash ${r.reportedIp}` })),
         r.details ? el('p', { textContent: `“${r.details}”` }) : '',
         el('p', { className: 'muted', textContent: `Automatic action: ${r.autoAction}` }),
         tx,
         el('div', { className: 'actions' },
           btn('Dismiss', '', () => resolve(r.id, 'dismiss')),
           btn('Dismiss + lift cooldown', '', () => resolve(r.id, 'unban_and_dismiss')),
-          btn('Ban 24h', 'btn-danger', () => resolve(r.id, 'ban', 1440)),
-          btn('Ban 7d', 'btn-danger', () => resolve(r.id, 'ban', 10080)),
-          btn('Ban permanently', 'btn-danger', () => confirm('Permanent ban?') && resolve(r.id, 'ban', null))));
+          btn('Ban 24h', 'btn-danger', () => resolve(r.id, 'ban', 1440, withIp())),
+          btn('Ban 7d', 'btn-danger', () => resolve(r.id, 'ban', 10080, withIp())),
+          btn('Ban permanently', 'btn-danger', () => confirm('Permanent ban?') && resolve(r.id, 'ban', null, withIp())),
+          el('label', { className: 'muted', title: 'IP bans are capped at 1 hour: an IP can be shared by many people' }, ipBox, ' also ban IP (max 1h)')));
     }),
   );
 }
@@ -96,17 +110,18 @@ async function loadBans() {
   $('banList').replaceChildren(
     ...bans.map((b) =>
       el('tr', {},
-        el('td', {}, el('code', { textContent: b.ip })),
+        el('td', { textContent: b.kind }),
+        el('td', {}, el('code', { textContent: b.id })),
         el('td', { textContent: b.reason }),
         el('td', { textContent: b.source }),
         el('td', { textContent: when(b.createdAt) }),
         el('td', { textContent: b.until ? when(b.until) : 'permanent' }),
         el('td', {}, el('button', {
           className: 'btn', textContent: 'Unban',
-          onclick: async () => { await api(`/bans/${b.ip}`, { method: 'DELETE' }); toast('Unbanned'); loadBans(); },
+          onclick: async () => { await api(`/bans/${b.kind}/${b.id}`, { method: 'DELETE' }); toast('Unbanned'); loadBans(); },
         })))),
   );
-  if (!bans.length) $('banList').append(el('tr', {}, el('td', { colSpan: 6, className: 'muted', textContent: 'No active bans.' })));
+  if (!bans.length) $('banList').append(el('tr', {}, el('td', { colSpan: 7, className: 'muted', textContent: 'No active bans.' })));
 }
 
 // ------------------------------------------------------------------ feedback
@@ -114,8 +129,22 @@ async function loadFeedback() {
   const items = await api('/feedback');
   $('feedbackList').replaceChildren(
     ...(items.length ? items : [{ text: 'No feedback yet.', kind: '', ts: 0 }]).map((f) =>
-      el('div', { className: 'fb' }, el('b', { textContent: `${f.kind} ` }), el('span', { className: 'muted', textContent: f.ts ? when(f.ts) : '' }), el('div', { textContent: f.text }))),
+      el('div', { className: 'fb' },
+        el('b', { textContent: `${f.kind} ` }),
+        el('span', { className: 'muted', textContent: f.ts ? when(f.ts) : '' }),
+        el('div', { textContent: f.text }),
+        // Appeals carry the sender's device and IP hash, so the right ban can be lifted from here.
+        f.kind === 'appeal' && (f.dev || f.ip)
+          ? el('div', { className: 'actions' },
+            ...(f.dev ? [el('button', { className: 'btn', textContent: 'Lift device ban', onclick: () => unbanFrom('device', f.dev) })] : []),
+            ...(f.ip ? [el('button', { className: 'btn', textContent: 'Lift IP ban', onclick: () => unbanFrom('ip', f.ip) })] : []))
+          : '')),
   );
+}
+
+async function unbanFrom(kind, id) {
+  const { removed } = await api(`/bans/${kind}/${id}`, { method: 'DELETE' });
+  toast(removed ? `${kind === 'device' ? 'Device' : 'IP'} ban lifted` : `No active ${kind} ban`);
 }
 
 // ---------------------------------------------------------------------- shell
@@ -129,7 +158,11 @@ function openTab(name) {
   loaders[name]().catch((e) => e.message !== 'unauthorized' && toast(`Failed to load: ${e.message}`));
 }
 
-function logout() {
+function logout(message) {
+  if (typeof message === 'string') {
+    $('loginError').textContent = message;
+    $('loginError').classList.remove('hidden');
+  }
   token = '';
   sessionStorage.removeItem('adminToken');
   $('tabs').hidden = true;
@@ -138,6 +171,8 @@ function logout() {
 }
 
 async function login() {
+  // logout(message) replaces this text for lockouts / weak tokens; plain failures say "Wrong token."
+  $('loginError').textContent = 'Wrong token.';
   try {
     await api('/overview');
     sessionStorage.setItem('adminToken', token);

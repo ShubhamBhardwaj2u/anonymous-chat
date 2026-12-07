@@ -4,11 +4,11 @@
  * instances can never both grab the same waiting stranger.
  *
  * Key layout (P = REDIS_PREFIX):
- *   P sess:<sid>         HASH  state, ip, tags, partner, chat, since, last, searchStart
+ *   P sess:<sid>         HASH  state, ip, dev, tags, partner, chat, since, last, searchStart
  *   P q:all              ZSET  sockets open to random matching (score = enqueue time)
  *   P q:t:<tag>          ZSET  sockets waiting on an interest tag
- *   P blk:<ipA>|<ipB>    STR   these two users must not be matched again (after a report)
- *   P chat:<id>          HASH  a, b, ipA, ipB, start, end
+ *   P blk:<devA>|<devB>  STR   these two devices must not be matched again (after a report)
+ *   P chat:<id>          HASH  a, b, ipA, ipB, devA, devB, start, end, last
  *   P tx:<id>            LIST  short rolling transcript, kept only so it can be reported
  *   P lastchat:<sid>     STR   chat id of the socket's previous chat (report-after-skip)
  *
@@ -38,21 +38,23 @@ end
 `;
 
 /**
- * ARGV: prefix, sid, now, mode('start'|'retry'), allowRandom, allowSameIp, chatId, tagsCsv
- * Returns: {'invalid'} | {'queued'} | {'matched', partnerSid, commonTagsCsv}
+ * ARGV: prefix, sid, now, mode('start'|'retry'), allowRandom, allowSameDevice, chatId, tagsCsv
+ * Identity checks use the DEVICE, not the IP: strangers often share one IP (mobile CGNAT).
+ * Returns: {'missing'} | {'invalid'} | {'queued'} | {'matched', partnerSid, commonTagsCsv}
  */
 export const SEARCH = `${COMMON}
 local sid = ARGV[2]
 local now = tonumber(ARGV[3])
 local mode = ARGV[4]
 local allowRandom = ARGV[5] == '1'
-local sameIp = ARGV[6] == '1'
+local sameDevice = ARGV[6] == '1'
 local chatId = ARGV[7]
 local tagsCsv = ARGV[8]
 local tags = split(tagsCsv)
 local skey = P .. 'sess:' .. sid
 
-local me = redis.call('HMGET', skey, 'state', 'ip', 'last')
+local me = redis.call('HMGET', skey, 'state', 'ip', 'last', 'dev')
+if not me[1] then return {'missing'} end
 if mode == 'start' then
   if me[1] ~= 'IDLE' then return {'invalid'} end
   redis.call('HSET', skey, 'state', 'SEARCHING', 'tags', tagsCsv, 'searchStart', now)
@@ -61,21 +63,22 @@ elseif me[1] ~= 'SEARCHING' then
 end
 local myIp = me[2]
 local myLast = me[3]
+local myDev = me[4]
 
 local fallback = nil
 local function try(qkey)
   local cands = redis.call('ZRANGE', qkey, 0, 99)
   for _, c in ipairs(cands) do
     if c ~= sid then
-      local o = redis.call('HMGET', P .. 'sess:' .. c, 'state', 'ip', 'last', 'tags')
+      local o = redis.call('HMGET', P .. 'sess:' .. c, 'state', 'dev', 'last', 'tags', 'ip')
       if o[1] ~= 'SEARCHING' then
         redis.call('ZREM', qkey, c) -- stale entry (disconnected / already matched)
-      elseif (sameIp or o[2] ~= myIp) and not isBlocked(myIp, o[2]) then
+      elseif (sameDevice or o[2] ~= myDev) and not isBlocked(myDev, o[2]) then
         if c == myLast or o[3] == sid then
           -- Avoid instantly re-pairing the same two people, unless nobody else is around.
-          if not fallback then fallback = {c, o[2], o[4]} end
+          if not fallback then fallback = {c, o[2], o[4], o[5]} end
         else
-          return {c, o[2], o[4]}
+          return {c, o[2], o[4], o[5]}
         end
       end
     end
@@ -97,7 +100,7 @@ if not found then
   return {'queued'}
 end
 
-local partner, pIp, pTags = found[1], found[2], found[3]
+local partner, pDev, pTags, pIp = found[1], found[2], found[3], found[4]
 dequeue(partner, pTags)
 dequeue(sid, tagsCsv)
 
@@ -108,7 +111,7 @@ for _, t in ipairs(split(pTags)) do if mine[t] then common[#common + 1] = t end 
 
 redis.call('HSET', skey, 'state', 'CONNECTED', 'partner', partner, 'chat', chatId, 'since', now)
 redis.call('HSET', P .. 'sess:' .. partner, 'state', 'CONNECTED', 'partner', sid, 'chat', chatId, 'since', now)
-redis.call('HSET', P .. 'chat:' .. chatId, 'a', sid, 'b', partner, 'ipA', myIp, 'ipB', pIp, 'start', now)
+redis.call('HSET', P .. 'chat:' .. chatId, 'a', sid, 'b', partner, 'ipA', myIp, 'ipB', pIp, 'devA', myDev, 'devB', pDev, 'start', now, 'last', now)
 redis.call('EXPIRE', P .. 'chat:' .. chatId, 86400)
 return {'matched', partner, table.concat(common, ',')}
 `;

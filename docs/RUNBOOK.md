@@ -57,8 +57,9 @@ chmod 600 .env
 # Generate each secret with:
 openssl rand -hex 32
 ```
-**Store `.env` in a password manager** (Bitwarden, 1Password). If you lose `IP_HASH_SECRET`, every ban is lost;
-if it leaks, rotate it.
+**Store `.env` in a password manager** (Bitwarden, 1Password). If you lose `IP_HASH_SECRET`, every IP ban is lost;
+if you lose `SESSION_SECRET`, every browser gets a new device id (so device bans are lost). If either leaks, rotate it.
+`ADMIN_TOKEN` must be at least 32 characters; a shorter one only works from the server itself.
 
 ### 1.6 GitHub settings
 Repository → Settings:
@@ -149,14 +150,18 @@ not pointing at the VM, port 80 blocked, or the Cloudflare proxy turned on befor
 
 ### 3.3 Spam or bot wave (many reports, the same messages over and over)
 1. Turn on Turnstile if it is off (set both keys in `.env`, then `docker compose up -d app`).
-2. Tighten limits in `.env`: `SEARCHES_PER_MINUTE_PER_IP=10`, `MAX_CONNECTIONS_PER_IP=3`, `LINK_BLOCK_SECONDS=120`.
+2. Tighten limits in `.env`: `SEARCHES_PER_MINUTE_PER_DEVICE=10`, `MAX_CONNECTIONS_PER_DEVICE=2`, `LINK_BLOCK_SECONDS=120`.
+   Be careful with the `_PER_IP` limits: one mobile IP can be thousands of real users. Lower them only if the
+   attack clearly comes from a few IPs (`docker compose logs app | grep rate`).
 3. Add the spam phrases to the blocked-terms file.
 4. Cloudflare → Security → turn on "I'm Under Attack" mode for the worst of it.
 
 ### 3.4 Blocked terms file
 `deploy/config/blocked-terms.txt` (one case-insensitive regex per line) is already mounted into the app.
 Edit it in git so changes are reviewed and deployed by CI, or on the server for an emergency, then
-`docker compose up -d --force-recreate app`. Put in it: known CSAM-related terms (get vetted
+`docker compose up -d --force-recreate app`. **An emergency edit on the server is overwritten by the next deploy**
+(it copies the repo's `deploy/` folder over the server's), so commit the same change to git straight away.
+The same is true of every file in `/opt/anonchat` except `.env` and `backups/`. Put in it: known CSAM-related terms (get vetted
 lists from trust & safety resources such as the Tech Coalition or Thorn, and don't invent your own),
 spam domains, and scam phrases. A match ends the chat and files a high-priority report.
 
@@ -182,7 +187,10 @@ Symptoms: errors containing `OOM command not allowed`. Fix: raise `REDIS_MAXMEMO
 ### 3.8 Leaked secret
 - `ADMIN_TOKEN`: generate a new one, update `.env`, `docker compose up -d app`.
 - `DEPLOY_SSH_KEY`: remove it from `/home/deploy/.ssh/authorized_keys`, create a new key, update the GitHub secret.
-- `IP_HASH_SECRET`: rotating it **drops all bans**. Do it only if it has really leaked.
+- `IP_HASH_SECRET`: rotating it **drops all IP bans**. Do it only if it has really leaked.
+- `SESSION_SECRET`: rotating it logs every browser out of its device id and **drops all device bans**.
+- Locked out of `/admin` (`locked_out`)? 20 wrong tokens from one IP lock it for an hour. Wait, or
+  `docker compose exec redis redis-cli --scan --pattern 'ac:rl:admin_fail:*' | xargs docker compose exec -T redis redis-cli DEL`.
 
 ---
 

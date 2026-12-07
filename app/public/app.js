@@ -46,6 +46,12 @@ let unread = 0;
 let reportTarget = 'current';
 let canReportPrevious = false;
 let resumeOnReconnect = false;
+/** Set when the user confirms a skip: the next 'ended' starts a new search. */
+let autoNext = false;
+/** After a skip, offer "report the stranger you just skipped" on the next screen. */
+let offerReportPrevious = false;
+let turnstileReady = Promise.reject(new Error('turnstile not configured'));
+turnstileReady.catch(() => {});
 
 // --------------------------------------------------------------------- utils
 function toast(text, ms = 3500) {
@@ -217,12 +223,17 @@ async function requestPass() {
   const res = await fetch('/api/session', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ ageConfirmed: true, turnstileToken: turnstileToken || undefined }),
+    body: JSON.stringify({
+      ageConfirmed: true,
+      turnstileToken: turnstileToken || undefined,
+      device: store.get('device', undefined),
+    }),
   });
   const body = await res.json().catch(() => ({}));
   if (res.status === 403 && body.error === 'banned') { showBanned(body); throw new Error('banned'); }
   if (!res.ok) throw new Error(body.error || 'session_failed');
   pass = { token: body.pass, exp: Date.now() + body.expiresIn };
+  if (body.device) store.set('device', body.device); // one id per browser, kept across visits
   sessionStorage.setItem('pass', JSON.stringify(pass));
 }
 
@@ -235,10 +246,16 @@ function ensurePass() {
   return new Promise((resolve, reject) => {
     els.ageError.classList.add('hidden');
     els.ageCheck.checked = store.get('ageConfirmed', false);
-    if (config.turnstileSiteKey && window.turnstile) {
+    if (config.turnstileSiteKey) {
       turnstileToken = '';
-      if (turnstileWidget !== null) turnstile.reset(turnstileWidget);
-      else turnstileWidget = turnstile.render('#turnstile', { sitekey: config.turnstileSiteKey, callback: (t) => { turnstileToken = t; } });
+      // The Turnstile script loads asynchronously: wait for it instead of silently skipping the widget.
+      turnstileReady.then(() => {
+        if (turnstileWidget !== null) turnstile.reset(turnstileWidget);
+        else turnstileWidget = turnstile.render('#turnstile', { sitekey: config.turnstileSiteKey, callback: (t) => { turnstileToken = t; } });
+      }).catch(() => {
+        els.ageError.textContent = 'The "I am human" check could not load. Check your connection and reload the page.';
+        els.ageError.classList.remove('hidden');
+      });
     }
     const onSubmit = async (e) => {
       e.preventDefault();
@@ -308,6 +325,7 @@ function connect() {
   socket.on('matched', ({ interests: common = [] }) => {
     els.messages.replaceChildren();
     canReportPrevious = false;
+    autoNext = false;
     setPhase('chatting');
     const parts = ['You\'re now chatting with a random stranger. Say hi!'];
     sys(parts, { strong: true });
@@ -330,6 +348,13 @@ function connect() {
     const wasChatting = phase === 'chatting';
     setPhase('ended');
     canReportPrevious = wasChatting && reason !== 'report';
+    if (autoNext && by === 'you' && reason === 'skip') {
+      autoNext = false;
+      offerReportPrevious = canReportPrevious;
+      search();
+      return;
+    }
+    autoNext = false;
     const text =
       reason === 'restart' ? 'Server is updating. Reconnecting you…'
       : reason === 'idle' ? 'Chat closed due to inactivity.'
@@ -345,6 +370,12 @@ function connect() {
   });
 
   socket.on('idle', () => { if (phase === 'searching') setPhase('ended'); });
+
+  // The server refused to start a search (e.g. skipping too fast): never leave the spinner running.
+  socket.on('search_rejected', ({ message }) => {
+    setPhase('ended');
+    sys(message || 'Could not start a search.', { actions: [{ label: 'Try again', cls: 'btn btn-primary', onClick: () => search() }] });
+  });
 
   socket.on('notice', ({ message }) => {
     if (phase === 'searching' || phase === 'chatting') sys(message);
@@ -374,6 +405,13 @@ function search() {
   if (!socket?.connected) { setPhase('searching'); return connect(); }
   els.messages.replaceChildren();
   setPhase('searching');
+  if (offerReportPrevious) {
+    // The server keeps the skipped chat reportable for a few minutes.
+    offerReportPrevious = false;
+    sys('Skipped. Was that stranger breaking the rules?', {
+      actions: [{ label: '⚑ Report them', cls: 'btn', onClick: (e) => { e.target.closest('.sys')?.remove(); openReport('previous'); } }],
+    });
+  }
   socket.emit('search', { interests });
 }
 
@@ -394,9 +432,9 @@ function skipAction() {
       skipTimer = setTimeout(resetSkip, 3000);
       return;
     }
+    // The server answers with 'ended'; the 'ended' handler then starts the next search.
+    autoNext = true;
     socket.emit('leave');
-    // Server answers with 'ended'; then immediately look for the next person.
-    socket.once('ended', () => search());
   }
 }
 
@@ -504,7 +542,7 @@ els.feedbackForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const res = await fetch('/api/feedback', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'x-device-token': store.get('device', '') },
     body: JSON.stringify({ text: els.feedbackText.value, kind: els.feedbackKind.value }),
   }).catch(() => null);
   if (res?.ok) { els.feedbackModal.close(); els.feedbackForm.reset(); toast('Thanks! We read every message.'); }
@@ -530,12 +568,20 @@ els.theme.addEventListener('click', () => {
   if (config.turnstileSiteKey) {
     const s = document.createElement('script');
     s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+    turnstileReady = new Promise((resolve, reject) => { s.onload = resolve; s.onerror = reject; });
+    turnstileReady.catch(() => {});
     s.async = true;
     document.head.append(s);
   }
   // Connect early (when we already hold a pass) so the online counter is live on the home page.
   if (passValid()) connect();
   else {
-    fetch('/api/online').then((r) => r.json()).then(({ online }) => { els.online.textContent = Number(online).toLocaleString(); }).catch(() => {});
+    // No socket yet (first visit): keep the counter fresh over HTTP until one connects.
+    const poll = () => {
+      if (socket?.connected || document.hidden) return;
+      fetch('/api/online').then((r) => r.json()).then(({ online }) => { els.online.textContent = Number(online).toLocaleString(); }).catch(() => {});
+    };
+    poll();
+    setInterval(poll, 15_000);
   }
 })();

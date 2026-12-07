@@ -7,6 +7,7 @@ export type SessionState = 'IDLE' | 'SEARCHING' | 'CONNECTED';
 export interface Session {
   state: SessionState;
   ip: string;
+  dev: string;
   tags: string;
   partner?: string;
   chat?: string;
@@ -14,6 +15,7 @@ export interface Session {
 }
 
 export type SearchResult =
+  | { kind: 'missing' }
   | { kind: 'invalid' }
   | { kind: 'queued' }
   | { kind: 'matched'; partner: string; chatId: string; common: string[] };
@@ -22,6 +24,13 @@ export type LeaveResult =
   | { kind: 'none' }
   | { kind: 'idle'; wasSearching: boolean; searchStart: number }
   | { kind: 'ended'; partner: string; chatId: string; since: number };
+
+/** 'device' = one browser. 'ip' = a hashed IP, which may be shared by many people. */
+export type BanKind = 'device' | 'ip';
+export interface BanTarget {
+  kind: BanKind;
+  id: string;
+}
 
 export interface Ban {
   reason: string;
@@ -50,6 +59,8 @@ export interface Report {
   status: 'open' | 'dismissed' | 'actioned';
   reporterIp: string;
   reportedIp: string;
+  reporterDevice: string;
+  reportedDevice: string;
   chatId: string;
   distinctReporters24h: number;
   autoAction: string;
@@ -74,9 +85,9 @@ export class Store {
 
   // ---------------------------------------------------------------- sessions
 
-  async createSession(sid: string, ip: string): Promise<void> {
+  async createSession(sid: string, ip: string, dev: string): Promise<void> {
     const key = this.k('sess', sid);
-    await this.redis.multi().hset(key, { state: 'IDLE', ip, tags: '' }).expire(key, SESSION_TTL).exec();
+    await this.redis.multi().hset(key, { state: 'IDLE', ip, dev, tags: '' }).expire(key, SESSION_TTL).exec();
   }
 
   async touchSession(sid: string): Promise<void> {
@@ -89,6 +100,7 @@ export class Store {
     return {
       state: h.state as SessionState,
       ip: h.ip ?? '',
+      dev: h.dev ?? '',
       tags: h.tags ?? '',
       partner: h.partner || undefined,
       chat: h.chat || undefined,
@@ -102,7 +114,7 @@ export class Store {
 
   async search(
     sid: string,
-    opts: { mode: 'start' | 'retry'; allowRandom: boolean; allowSameIp: boolean; tags: string[] },
+    opts: { mode: 'start' | 'retry'; allowRandom: boolean; allowSameDevice: boolean; tags: string[] },
   ): Promise<SearchResult> {
     const chatId = randomUUID();
     const res = (await this.redis.eval(
@@ -113,14 +125,15 @@ export class Store {
       Date.now(),
       opts.mode,
       opts.allowRandom ? '1' : '0',
-      opts.allowSameIp ? '1' : '0',
+      opts.allowSameDevice ? '1' : '0',
       chatId,
       opts.tags.join(','),
     )) as string[];
     if (res[0] === 'matched') {
       return { kind: 'matched', partner: res[1]!, chatId, common: res[2] ? res[2].split(',') : [] };
     }
-    return res[0] === 'queued' ? { kind: 'queued' } : { kind: 'invalid' };
+    if (res[0] === 'queued') return { kind: 'queued' };
+    return res[0] === 'missing' ? { kind: 'missing' } : { kind: 'invalid' };
   }
 
   async leave(sid: string, transcriptTtl: number): Promise<LeaveResult> {
@@ -140,16 +153,34 @@ export class Store {
     const key = this.k('tx', chatId);
     await this.redis
       .multi()
+      // chat-level activity, so someone who is only reading is not treated as idle
+      .hset(this.k('chat', chatId), 'last', Date.now())
       .rpush(key, JSON.stringify({ from, text, ts: Date.now() }))
       .ltrim(key, -TRANSCRIPT_MAX, -1)
       .expire(key, ttlSeconds)
       .exec();
   }
 
-  async getChat(chatId: string): Promise<{ a: string; b: string; ipA: string; ipB: string } | null> {
+  async getChat(chatId: string): Promise<{
+    a: string;
+    b: string;
+    ipA: string;
+    ipB: string;
+    devA: string;
+    devB: string;
+    last: number;
+  } | null> {
     const h = await this.redis.hgetall(this.k('chat', chatId));
     if (!h.a || !h.b) return null;
-    return { a: h.a, b: h.b, ipA: h.ipA ?? '', ipB: h.ipB ?? '' };
+    return {
+      a: h.a,
+      b: h.b,
+      ipA: h.ipA ?? '',
+      ipB: h.ipB ?? '',
+      devA: h.devA ?? '',
+      devB: h.devB ?? '',
+      last: Number(h.last ?? h.start ?? 0),
+    };
   }
 
   async getTranscript(chatId: string): Promise<{ from: string; text: string; ts: number }[]> {
@@ -172,69 +203,86 @@ export class Store {
     return count <= limit;
   }
 
-  async incrConnections(ip: string): Promise<number> {
-    const key = this.k('conn', ip);
+  /** Has this bucket already reached `limit` in the current window? (Reads without counting.) */
+  async isLimited(bucket: string, key: string, limit: number, windowSeconds: number): Promise<boolean> {
+    const window = Math.floor(Date.now() / 1000 / windowSeconds);
+    const n = Number((await this.redis.get(this.k('rl', bucket, key, String(window)))) ?? 0);
+    return n >= limit;
+  }
+
+  async incrConnections(scope: 'd' | 'i', id: string): Promise<number> {
+    const key = this.k('conn', scope, id);
     const res = await this.redis.multi().incr(key).expire(key, 3600).exec();
     return Number(res?.[0]?.[1] ?? 0);
   }
 
-  async decrConnections(ip: string): Promise<void> {
-    const key = this.k('conn', ip);
+  async decrConnections(scope: 'd' | 'i', id: string): Promise<void> {
+    const key = this.k('conn', scope, id);
     const n = await this.redis.decr(key);
     if (n <= 0) await this.redis.del(key);
   }
 
   // --------------------------------------------------------------------- bans
 
-  async getBan(ip: string): Promise<Ban | null> {
-    const raw = await this.redis.get(this.k('ban', ip));
+  private banKey(t: BanTarget): string {
+    return this.k('ban', t.kind === 'device' ? 'd' : 'i', t.id);
+  }
+
+  async getBan(t: BanTarget): Promise<Ban | null> {
+    const raw = await this.redis.get(this.banKey(t));
     return raw ? (JSON.parse(raw) as Ban) : null;
   }
 
+  /** The ban that applies to a connection: its device first, then its IP. */
+  async activeBan(dev: string | null, ip: string): Promise<Ban | null> {
+    return (dev ? await this.getBan({ kind: 'device', id: dev }) : null) ?? (await this.getBan({ kind: 'ip', id: ip }));
+  }
+
   /** Apply a ban. Never shortens an existing longer ban. `minutes = null` means permanent. */
-  async ban(ip: string, minutes: number | null, reason: string, source: Ban['source']): Promise<Ban> {
-    const existing = await this.getBan(ip);
+  async ban(t: BanTarget, minutes: number | null, reason: string, source: Ban['source']): Promise<Ban> {
+    const existing = await this.getBan(t);
     const until = minutes === null ? null : Date.now() + minutes * 60_000;
     if (existing && (existing.until === null || (until !== null && existing.until >= until))) {
       return existing;
     }
     const ban: Ban = { reason, source, createdAt: Date.now(), until };
-    const key = this.k('ban', ip);
+    const key = this.banKey(t);
     if (until === null) await this.redis.set(key, JSON.stringify(ban));
     else await this.redis.set(key, JSON.stringify(ban), 'PX', until - Date.now());
     return ban;
   }
 
-  async unban(ip: string): Promise<boolean> {
-    return (await this.redis.del(this.k('ban', ip))) > 0;
+  async unban(t: BanTarget): Promise<boolean> {
+    return (await this.redis.del(this.banKey(t))) > 0;
   }
 
-  async listBans(limit = 500): Promise<(Ban & { ip: string })[]> {
-    const out: (Ban & { ip: string })[] = [];
+  async listBans(limit = 500): Promise<(Ban & BanTarget)[]> {
+    const out: (Ban & BanTarget)[] = [];
     let cursor = '0';
-    const match = this.k('ban', '*');
+    const base = this.k('ban', '');
     do {
-      const [next, keys] = await this.redis.scan(cursor, 'MATCH', match, 'COUNT', 200);
+      const [next, keys] = await this.redis.scan(cursor, 'MATCH', `${base}*`, 'COUNT', 200);
       cursor = next;
       if (keys.length) {
         const vals = await this.redis.mget(...keys);
         keys.forEach((key, i) => {
           const v = vals[i];
-          if (v) out.push({ ip: key.slice(this.k('ban', '').length), ...(JSON.parse(v) as Ban) });
+          const [scope, id] = key.slice(base.length).split(':');
+          if (v && id) out.push({ kind: scope === 'd' ? 'device' : 'ip', id, ...(JSON.parse(v) as Ban) });
         });
       }
     } while (cursor !== '0' && out.length < limit);
     return out.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
   }
 
-  async blockPair(ipA: string, ipB: string, seconds = DAY): Promise<void> {
-    const [a, b] = ipA < ipB ? [ipA, ipB] : [ipB, ipA];
+  async blockPair(devA: string, devB: string, seconds = DAY): Promise<void> {
+    const [a, b] = devA < devB ? [devA, devB] : [devB, devA];
     await this.redis.set(this.k('blk', `${a}|${b}`), '1', 'EX', seconds);
   }
 
   // ------------------------------------------------------------------ reports
 
-  /** Records that `reporter` reported `reported`; returns distinct reporters in the last 24h. */
+  /** Records that device `reporter` reported device `reported`; returns distinct reporting devices in the last 24h. */
   async recordReportAgainst(reported: string, reporter: string): Promise<number> {
     const key = this.k('reported', reported);
     const now = Date.now();
@@ -329,9 +377,10 @@ export class Store {
     await this.redis.multi().hincrby(key, field, by).expire(key, 400 * DAY).exec();
   }
 
-  async visitor(ip: string): Promise<void> {
+  /** Unique visitors are counted per device (a shared mobile IP would undercount). */
+  async visitor(dev: string): Promise<void> {
     const key = this.k('uv', this.today());
-    await this.redis.multi().pfadd(key, ip).expire(key, 400 * DAY).exec();
+    await this.redis.multi().pfadd(key, dev).expire(key, 400 * DAY).exec();
   }
 
   async dailyStats(days: number): Promise<Record<string, unknown>[]> {
@@ -361,11 +410,11 @@ export class Store {
 
   // ----------------------------------------------------------------- feedback
 
-  async addFeedback(ip: string, text: string, kind: string): Promise<void> {
+  async addFeedback(ip: string, dev: string | null, text: string, kind: string): Promise<void> {
     const key = this.k('feedback');
     await this.redis
       .multi()
-      .lpush(key, JSON.stringify({ ts: Date.now(), ip, kind, text }))
+      .lpush(key, JSON.stringify({ ts: Date.now(), ip, dev, kind, text }))
       .ltrim(key, 0, 4999)
       .exec();
   }

@@ -5,8 +5,19 @@ import { z } from 'zod';
 import type { Config } from '../config.js';
 import { clientIp, hashIp } from '../core/ip.js';
 import { registry } from '../core/metrics.js';
-import { newDeviceId, readDevice, safeEqual, signDevice, signPass, verifyTurnstile } from '../core/pass.js';
-import type { Report, Store } from '../core/store.js';
+import { verifyGoogleIdToken } from '../core/google.js';
+import {
+  accountIdFor,
+  newDeviceId,
+  readAccount,
+  readDevice,
+  safeEqual,
+  signAccount,
+  signDevice,
+  signPass,
+  verifyTurnstile,
+} from '../core/pass.js';
+import { hasPlus, type Account, type Report, type Store } from '../core/store.js';
 import type { ChatService } from '../socket/chat.js';
 import { htmlPages } from './assets.js';
 
@@ -22,6 +33,8 @@ export interface HttpDeps {
 }
 
 export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDeps): express.Express {
+  const google = Boolean(cfg.GOOGLE_CLIENT_ID);
+  const devLogin = cfg.AUTH_DEV_LOGIN && cfg.NODE_ENV !== 'production';
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', cfg.TRUST_PROXY_HOPS);
@@ -32,11 +45,11 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
       contentSecurityPolicy: {
         directives: {
           defaultSrc: ["'self'"],
-          scriptSrc: ["'self'", ...(turnstile ? ['https://challenges.cloudflare.com'] : [])],
-          frameSrc: turnstile ? ['https://challenges.cloudflare.com'] : ["'none'"],
-          connectSrc: ["'self'", ...(turnstile ? ['https://challenges.cloudflare.com'] : [])],
+          scriptSrc: ["'self'", ...(turnstile ? ['https://challenges.cloudflare.com'] : []), ...(google ? ['https://accounts.google.com/gsi/client'] : [])],
+          frameSrc: [...(turnstile ? ['https://challenges.cloudflare.com'] : []), ...(google ? ['https://accounts.google.com/gsi/'] : [])].concat(turnstile || google ? [] : ["'none'"]),
+          connectSrc: ["'self'", ...(turnstile ? ['https://challenges.cloudflare.com'] : []), ...(google ? ['https://accounts.google.com/gsi/'] : [])],
           imgSrc: ["'self'", 'data:'],
-          styleSrc: ["'self'", "'unsafe-inline'"],
+          styleSrc: ["'self'", "'unsafe-inline'", ...(google ? ['https://accounts.google.com/gsi/style'] : [])],
           objectSrc: ["'none'"],
           baseUri: ["'self'"],
           frameAncestors: ["'none'"],
@@ -74,7 +87,55 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
       maxMessageLength: cfg.MAX_MESSAGE_LENGTH,
       interestFallbackSeconds: cfg.INTEREST_FALLBACK_SECONDS,
       linkBlockSeconds: cfg.LINK_BLOCK_SECONDS,
+      googleClientId: cfg.GOOGLE_CLIENT_ID,
+      devLogin: devLogin,
+      preferenceNeedsPlus: cfg.PREFERENCE_NEEDS_PLUS,
+      plusFreeWithAccount: cfg.PLUS_FREE_WITH_ACCOUNT,
     });
+  });
+
+  // ---------------------------------------------------------------- accounts
+  // Signing in is only needed for Plus. The account stores no name, email or photo.
+  const accountView = (a: Account) => ({ plus: hasPlus(a, cfg), plusUntil: a.plusUntil || null, created: a.created });
+  const signedIn = async (req: Request) => {
+    const id = readAccount(req.headers['x-account'], cfg.SESSION_SECRET);
+    return id ? store.getAccount(id) : null;
+  };
+  const issue = async (req: Request, res: Response, provider: string, subject: string) => {
+    const a = await store.ensureAccount(accountIdFor(provider, subject, cfg.SESSION_SECRET));
+    res.json({ account: signAccount(a.id, cfg.SESSION_SECRET), ...accountView(a) });
+  };
+
+  app.post('/api/auth/google', async (req, res) => {
+    if (!cfg.GOOGLE_CLIENT_ID) return void res.status(404).json({ error: 'not_enabled' });
+    if (!(await store.hit('auth', ipOf(req), 20, 600))) return void res.status(429).json({ error: 'rate_limited' });
+    const id = await verifyGoogleIdToken(req.body?.credential, cfg.GOOGLE_CLIENT_ID).catch((err: unknown) => {
+      log.warn({ err }, 'google sign-in check failed');
+      return null;
+    });
+    if (!id) return void res.status(401).json({ error: 'invalid_credential' });
+    await issue(req, res, 'google', id.sub);
+  });
+
+  // Local testing without Google. Disabled unless AUTH_DEV_LOGIN=true (refused in production).
+  app.post('/api/auth/dev', async (req, res) => {
+    if (!devLogin) return void res.status(404).json({ error: 'not_enabled' });
+    const name = z.string().trim().min(1).max(40).safeParse(req.body?.name);
+    if (!name.success) return void res.status(400).json({ error: 'invalid' });
+    await issue(req, res, 'dev', name.data);
+  });
+
+  app.get('/api/me', async (req, res) => {
+    const a = await signedIn(req);
+    if (!a) return void res.status(401).json({ error: 'signed_out' });
+    res.json(accountView(a));
+  });
+
+  app.delete('/api/me', async (req, res) => {
+    const a = await signedIn(req);
+    if (!a) return void res.status(401).json({ error: 'signed_out' });
+    await store.deleteAccount(a.id);
+    res.json({ ok: true });
   });
 
   app.get('/api/online', (_req, res) => {

@@ -38,6 +38,14 @@ const schema = z.object({
 
   /** Cloudflare Turnstile (free bot protection). Both empty = disabled. */
   TURNSTILE_SITE_KEY: z.string().default(''),
+  /** Google Sign-In OAuth client id (Google Cloud console → Credentials). Empty = sign-in hidden. */
+  GOOGLE_CLIENT_ID: z.string().default(''),
+  /** Local testing only: a "Dev sign-in" button that skips Google. Refused in production. */
+  AUTH_DEV_LOGIN: bool.default(false),
+  /** "I'd like to meet" needs Plus, except for women. false = free for everyone. */
+  PREFERENCE_NEEDS_PLUS: bool.default(true),
+  /** Until payments exist: signing in gives Plus for free (beta). */
+  PLUS_FREE_WITH_ACCOUNT: bool.default(true),
   TURNSTILE_SECRET_KEY: z.string().default(''),
 
   /** Allow the same device (two tabs of one browser) to be matched with itself. Local testing only. */
@@ -113,6 +121,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (cfg.IP_HASH_SECRET.startsWith('dev-only') || cfg.SESSION_SECRET.startsWith('dev-only')) {
       throw new Error('IP_HASH_SECRET and SESSION_SECRET must be set to long random values in production');
     }
+    if (cfg.AUTH_DEV_LOGIN) throw new Error('AUTH_DEV_LOGIN is for local testing only and cannot be used in production');
     if (cfg.IP_HASH_SECRET === cfg.SESSION_SECRET) {
       throw new Error('IP_HASH_SECRET and SESSION_SECRET must be different');
     }

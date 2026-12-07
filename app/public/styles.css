@@ -215,3 +215,28 @@ body.in-chat .footer { display: none; }
 .intro-tags { margin-top: 10px; font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .intro-tags .chip { display: inline-block; background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); border-radius: 999px; padding: 1px 9px; font-weight: 600; font-size: 12.5px; }
 .intro-hint { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+
+/* Plus / account */
+.plus-btn { padding: 7px 12px; font-weight: 600; border-radius: 999px; white-space: nowrap; flex: none; }
+@media (max-width: 420px) { .plus-btn { padding: 7px 9px; font-size: 14px; } }
+.plus-modal h2 { font-size: 1.25rem; }
+.plus-lead { margin: 0 0 12px; }
+.privacy-box { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; font-size: 14px; }
+.privacy-box ul { margin: 6px 0 0; padding-left: 18px; }
+.privacy-box li { margin: 3px 0; }
+.plus-beta { margin: 12px 0 0; color: var(--ok); font-weight: 600; }
+.google-btn { margin-top: 14px; min-height: 44px; display: flex; justify-content: center; }
+#devLoginBtn { width: 100%; margin-top: 10px; }
+.plus-status { margin: 14px 0 0; font-weight: 600; }
+.plus-account { justify-content: flex-start; }
+.btn-danger-text { color: var(--danger); }
+.seg .lock { font-size: .8em; margin-left: 4px; }
+@media (max-width: 440px) {
+  .online-word { display: none; }
+  .brand { font-size: 16px; }
+  .topbar-right { gap: 4px; }
+  .icon-btn { width: 32px; height: 32px; font-size: 15px; }
+  .brand img { width: 22px; height: 22px; }
+  .brand { gap: 6px; }
+  .topbar { padding-left: 12px; padding-right: 12px; }
+}

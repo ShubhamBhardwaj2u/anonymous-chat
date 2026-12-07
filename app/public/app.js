@@ -8,6 +8,7 @@ const els = {
   input: $('input'), send: $('sendBtn'), skip: $('skipBtn'), report: $('reportBtn'), composer: $('composer'),
   note: $('noteInput'), noteCount: $('noteCount'), noteError: $('noteError'),
   genderSeg: $('genderSeg'), country: $('countrySelect'),
+  plusBtn: $('plusBtn'), plusModal: $('plusModal'),
   wantSeg: $('wantSeg'), wantHint: $('wantHint'), onlyRow: $('onlyRow'), onlyCheck: $('onlyCheck'),
   tagList: $('tagList'), tagBox: $('tagBox'), interest: $('interestInput'), start: $('startBtn'),
   ageModal: $('ageModal'), ageForm: $('ageForm'), ageCheck: $('ageCheck'), ageError: $('ageError'),
@@ -379,6 +380,11 @@ function connect() {
 
   // The server refused to start a search (e.g. skipping too fast): never leave the spinner running.
   socket.on('search_rejected', ({ code, message }) => {
+    if (code === 'plus') {
+      goHome();
+      openPlus();
+      return;
+    }
     if (code === 'note') {
       // Fix the note on the home screen, where it is typed.
       goHome();
@@ -424,7 +430,7 @@ function search() {
       actions: [{ label: '⚑ Report them', cls: 'btn', onClick: (e) => { e.target.closest('.sys')?.remove(); openReport('previous'); } }],
     });
   }
-  socket.emit('search', { interests, note, profile });
+  socket.emit('search', { interests, note, profile, account: account?.token });
 }
 
 function goHome() {
@@ -616,6 +622,7 @@ els.theme.addEventListener('click', () => {
     s.async = true;
     document.head.append(s);
   }
+  initAccount();
   // Connect early (when we already hold a pass) so the online counter is live on the home page.
   if (passValid()) connect();
   else {
@@ -700,8 +707,128 @@ if (els.genderSeg && els.country && els.wantSeg) {
     store.set('profile', profile);
   };
   syncWant();
-  els.genderSeg.addEventListener('change', (e) => { profile = { ...profile, gender: e.target.value }; syncWant(); });
-  els.wantSeg.addEventListener('change', (e) => { profile = { ...profile, want: e.target.value }; syncWant(); });
+  els.genderSeg.addEventListener('change', (e) => { profile = { ...profile, gender: e.target.value }; document.dispatchEvent(new Event('plus-changed')); });
+  els.wantSeg.addEventListener('change', (e) => {
+    if (e.target.value && plusLocked()) {
+      // Locked: explain Plus instead of silently choosing.
+      els.wantSeg.querySelector('input[value=""]').checked = true;
+      openPlus();
+      return;
+    }
+    profile = { ...profile, want: e.target.value };
+    syncWant();
+  });
+  document.addEventListener('plus-changed', () => {
+    if (profile.want && plusLocked()) {
+      profile = { ...profile, want: '' };
+      els.wantSeg.querySelector('input[value=""]').checked = true;
+    }
+    for (const l of els.wantSeg.querySelectorAll('input:not([value=""]) + span')) {
+      l.querySelector('.lock')?.remove();
+      if (plusLocked()) l.append(Object.assign(document.createElement('span'), { className: 'lock', textContent: '🔒' }));
+    }
+    syncWant();
+  });
   els.onlyCheck.addEventListener('change', () => { profile = { ...profile, only: els.onlyCheck.checked }; syncWant(); });
   els.country.addEventListener('change', () => { profile = { ...profile, country: els.country.value }; store.set('profile', profile); });
 }
+
+// ---------------------------------------------------------------- account / Plus
+// Signing in is only needed for Plus. The server keeps no name or email, only a random id.
+
+/** { token, plus } or null */
+let account = store.get('account', null);
+const plusLocked = () => Boolean(config.preferenceNeedsPlus) && profile.gender !== 'f' && !account?.plus;
+
+function setAccount(a) {
+  account = a;
+  store.set('account', a);
+  renderPlus();
+  document.dispatchEvent(new Event('plus-changed'));
+}
+
+function renderPlus() {
+  const signedIn = Boolean(account);
+  $('plusSignedOut').classList.toggle('hidden', signedIn);
+  $('plusSignedIn').classList.toggle('hidden', !signedIn);
+  $('plusStatus').textContent = account?.plus ? '✅ You have Plus. Pick Women or Men on the home screen.' : 'Signed in. Plus is not active on this account.';
+  els.plusBtn.textContent = account?.plus ? '⭐ Plus ✓' : '⭐ Plus';
+}
+
+function plusError(msg) {
+  $('plusError').textContent = msg;
+  $('plusError').classList.toggle('hidden', !msg);
+}
+
+async function signInWith(path, body) {
+  plusError('');
+  try {
+    const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(r.status === 429 ? 'Too many tries. Please wait a few minutes.' : 'Sign-in failed. Please try again.');
+    const { account: token, plus } = await r.json();
+    setAccount({ token, plus });
+  } catch (err) {
+    plusError(err.message);
+  }
+}
+
+let googleLoaded = null;
+function loadGoogle() {
+  // Google's script is only loaded when someone opens this dialog, never on the normal chat page.
+  googleLoaded ??= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.async = true;
+    s.onload = resolve;
+    s.onerror = reject;
+    document.head.append(s);
+  }).then(() => {
+    /* global google */
+    google.accounts.id.initialize({ client_id: config.googleClientId, callback: ({ credential }) => signInWith('/api/auth/google', { credential }) });
+    google.accounts.id.renderButton($('googleBtn'), { theme: 'outline', size: 'large', text: 'continue_with', shape: 'pill' });
+  });
+  googleLoaded.catch(() => plusError('Could not load Google sign-in. Check your connection.'));
+  return googleLoaded;
+}
+
+function openPlus() {
+  renderPlus();
+  plusError('');
+  if (!account && config.googleClientId) loadGoogle();
+  if (!account && !config.googleClientId && !config.devLogin) plusError('Sign-in is not available yet.');
+  els.plusModal.showModal();
+}
+
+function initAccount() {
+  const enabled = config.preferenceNeedsPlus && (config.googleClientId || config.devLogin);
+  els.plusBtn.classList.toggle('hidden', !enabled && !account);
+  $('plusBeta').classList.toggle('hidden', !config.plusFreeWithAccount);
+  $('devLoginBtn').classList.toggle('hidden', !config.devLogin);
+  $('googleBtn').classList.toggle('hidden', !config.googleClientId);
+  renderPlus();
+  document.dispatchEvent(new Event('plus-changed'));
+  if (account) {
+    // Refresh Plus status; a deleted or forged account signs out quietly.
+    fetch('/api/me', { headers: { 'x-account': account.token } })
+      .then((r) => (r.status === 401 ? setAccount(null) : r.ok && r.json().then(({ plus }) => setAccount({ ...account, plus }))))
+      .catch(() => {});
+  }
+}
+
+els.plusBtn.addEventListener('click', openPlus);
+$('devLoginBtn').addEventListener('click', () => {
+  const name = prompt('Test account name (any word):', 'tester');
+  if (name) signInWith('/api/auth/dev', { name });
+});
+$('signOutBtn').addEventListener('click', () => {
+  setAccount(null);
+  if (window.google?.accounts?.id) google.accounts.id.disableAutoSelect();
+  toast('Signed out');
+});
+$('deleteAcctBtn').addEventListener('click', async () => {
+  if (!confirm('Delete your account? Plus will be removed. This cannot be undone.')) return;
+  await fetch('/api/me', { method: 'DELETE', headers: { 'x-account': account.token } }).catch(() => {});
+  setAccount(null);
+  els.plusModal.close();
+  toast('Account deleted');
+});

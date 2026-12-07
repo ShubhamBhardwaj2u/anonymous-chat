@@ -99,6 +99,12 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
   - Fairness: after FAIR_STREAK_CAP (3) chats in a row with people who sought out her gender, she is shielded from such seekers for one search window.
   - Still to do (P2b): safe mode on by default for women (first messages can't be sexual; her reports reviewed first).
   - Known limit: self-declared gender can be faked to get "women only" matches; the P6 trust score addresses this.
+- P2c. ✅ Plus + Google sign-in.
+  - "I'd like to meet" needs Plus, except for women (it stays free for them). Free for everyone signed in during the beta (`PLUS_FREE_WITH_ACCOUNT`).
+  - The account stores no name, email or photo: only an HMAC of the Google id, its creation date and plusUntil. It can be deleted from the dialog.
+  - Google's script loads only when the Plus dialog opens. `AUTH_DEV_LOGIN=true` gives a dev sign-in for local tests (refused in production).
+  - We do **not** ask Google for gender or birthday. It would need sensitive scopes, Google app verification and a scary consent screen, and those values are self-entered anyway, so they verify nothing.
+  - Accounts live in Redis (AOF on). Move accounts to Postgres before real payments (#51).
 - P3. **Private rooms** (free; brings new users in by invitation).
   - "Create private room" gives a secret link/code with 128-bit randomness, not guessable.
   - Exactly 2 seats: the room locks once the second person joins. An optional PIN guards against a leaked link.

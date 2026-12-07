@@ -235,7 +235,7 @@ describe('matching and messaging', () => {
       Promise.race([once(s, 'matched').then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
 
     it('prefers the wanted gender first, then relaxes to anyone', async () => {
-      const { port } = await boot({ PREF_STRICT_SECONDS: '1' });
+      const { port } = await boot({ PREF_STRICT_SECONDS: '1', PREFERENCE_NEEDS_PLUS: 'false' });
       const woman = await client(port);
       woman.emit('search', P('f'));
       await once(woman, 'searching');
@@ -255,7 +255,7 @@ describe('matching and messaging', () => {
     });
 
     it('never matches a woman who chose "only" with someone else, even after the strict window', async () => {
-      const { port } = await boot({ PREF_STRICT_SECONDS: '1' });
+      const { port } = await boot({ PREF_STRICT_SECONDS: '1', PREFERENCE_NEEDS_PLUS: 'false' });
       const woman = await client(port);
       woman.emit('search', P('f', 'f', true));
       await once(woman, 'searching');
@@ -270,7 +270,7 @@ describe('matching and messaging', () => {
     });
 
     it('shields a woman after a streak of men who sought out women', async () => {
-      const { port } = await boot({ PREF_STRICT_SECONDS: '2', FAIR_STREAK_CAP: '1' });
+      const { port } = await boot({ PREF_STRICT_SECONDS: '2', FAIR_STREAK_CAP: '1', PREFERENCE_NEEDS_PLUS: 'false' });
       const woman = await client(port);
       const m1 = await client(port);
       m1.emit('search', P('m', 'f'));
@@ -290,6 +290,54 @@ describe('matching and messaging', () => {
       const fair = once(anyone, 'matched');
       anyone.emit('search', P('m')); // a man with no preference is fine
       await fair;
+    });
+  });
+
+  describe('accounts and Plus', () => {
+    const signIn = async (port: number, name: string) =>
+      (await (await fetch(`http://127.0.0.1:${port}/api/auth/dev`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) })).json()) as { account: string; plus: boolean };
+
+    it('lets women choose who they meet for free; others need Plus', async () => {
+      const { port } = await boot({ AUTH_DEV_LOGIN: 'true', PLUS_FREE_WITH_ACCOUNT: 'false' });
+      const woman = await client(port);
+      const ok = once(woman, 'searching');
+      woman.emit('search', { profile: { gender: 'f', want: 'f' } });
+      await ok;
+      const man = await client(port);
+      const no = once(man, 'search_rejected');
+      man.emit('search', { profile: { gender: 'm', want: 'f' } });
+      expect(await no).toMatchObject({ code: 'plus' });
+      // signed in but without Plus: still refused; anyone (no preference) is always fine
+      const { account, plus } = await signIn(port, 'bob');
+      expect(plus).toBe(false);
+      const no2 = once(man, 'search_rejected');
+      man.emit('search', { profile: { gender: 'm', want: 'f' }, account });
+      expect(await no2).toMatchObject({ code: 'plus' });
+      const anyone = once(man, 'matched');
+      man.emit('search', { profile: { gender: 'm' }, account });
+      await anyone.catch(() => undefined);
+    });
+
+    it('gives Plus to signed-in users during the free beta, and deletes the account on request', async () => {
+      const { port } = await boot({ AUTH_DEV_LOGIN: 'true' });
+      const { account, plus } = await signIn(port, 'carol');
+      expect(plus).toBe(true);
+      const man = await client(port);
+      const ok = once(man, 'searching');
+      man.emit('search', { profile: { gender: 'm', want: 'f' }, account });
+      await ok;
+      const me = `http://127.0.0.1:${port}/api/me`;
+      expect((await fetch(me, { headers: { 'x-account': account } })).status).toBe(200);
+      expect((await fetch(me, { method: 'DELETE', headers: { 'x-account': account } })).status).toBe(200);
+      expect((await fetch(me, { headers: { 'x-account': account } })).status).toBe(401);
+      expect((await fetch(me, { headers: { 'x-account': 'forged.token' } })).status).toBe(401);
+    });
+
+    it('has no dev sign-in unless switched on, and no Google sign-in without a client id', async () => {
+      const { port } = await boot();
+      const post = (path: string, body: unknown) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      expect((await post('/api/auth/dev', { name: 'x' })).status).toBe(404);
+      expect((await post('/api/auth/google', { credential: 'x' })).status).toBe(404);
     });
   });
 

@@ -3,6 +3,17 @@ import type { Redis } from 'ioredis';
 import { LEAVE, SEARCH } from './lua.js';
 import type { Gender, Profile } from './profile.js';
 
+export interface Account {
+  id: string;
+  created: number;
+  plusUntil: number;
+}
+
+/** Plus = paid (or free during the beta, while PLUS_FREE_WITH_ACCOUNT is on). */
+export function hasPlus(a: Account | null, cfg: { PLUS_FREE_WITH_ACCOUNT: boolean }): boolean {
+  return Boolean(a && (cfg.PLUS_FREE_WITH_ACCOUNT || a.plusUntil > Date.now()));
+}
+
 /** What a user shows strangers at match time. */
 export interface Intro extends Pick<Profile, 'gender' | 'country'> {
   note: string;
@@ -577,6 +588,30 @@ export class Store {
 
   async removeNode(nodeId: string): Promise<void> {
     await this.redis.hdel(this.k('nodes'), nodeId);
+  }
+
+  // ----------------------------------------------------------------- accounts
+  // An account holds no personal data: an id derived from the sign-in provider's id, when it
+  // was created, and until when it has Plus. Deleting it removes everything.
+
+  async ensureAccount(id: string): Promise<Account> {
+    const key = this.k('acct', id);
+    await this.redis.hsetnx(key, 'created', Date.now());
+    return (await this.getAccount(id))!;
+  }
+
+  async getAccount(id: string): Promise<Account | null> {
+    const h = await this.redis.hgetall(this.k('acct', id));
+    if (!h.created) return null;
+    return { id, created: Number(h.created), plusUntil: Number(h.plusUntil ?? 0) };
+  }
+
+  async setPlusUntil(id: string, until: number): Promise<void> {
+    await this.redis.hset(this.k('acct', id), 'plusUntil', until);
+  }
+
+  async deleteAccount(id: string): Promise<void> {
+    await this.redis.del(this.k('acct', id));
   }
 
   // -------------------------------------------------------------------- stats

@@ -91,3 +91,20 @@ export async function verifyTurnstile(secret: string, token: unknown, ip: string
     return false;
   }
 }
+
+/**
+ * An "account token" proves the browser signed in. The account id is derived from the
+ * sign-in provider's user id with an HMAC, so we never store the Google id, name or email.
+ */
+export function accountIdFor(provider: string, subject: string, secret: string): string {
+  return sign('acctid', `${provider}:${subject}`, secret).subarray(0, 16).toString('hex');
+}
+
+export function signAccount(id: string, secret: string): string {
+  return `${id}.${sign('acct', id, secret).toString('base64url')}`;
+}
+
+export function readAccount(token: unknown, secret: string): string | null {
+  const id = verify('acct', token, secret, 128);
+  return id && isDeviceId(id) ? id : null;
+}

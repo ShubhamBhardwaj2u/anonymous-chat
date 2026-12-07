@@ -6,12 +6,13 @@ import { ContentFilter, normaliseTags } from '../core/filter.js';
 import { clientIp, hashIp } from '../core/ip.js';
 import { metrics } from '../core/metrics.js';
 import { checkNote } from '../core/note.js';
-import { readPass } from '../core/pass.js';
+import { readAccount, readPass } from '../core/pass.js';
 import { parseProfile } from '../core/profile.js';
 import {
   REPORT_REASONS,
   SEVERE_REASONS,
   type Ban,
+  hasPlus,
   type BanTarget,
   type Intro,
   type ReportReason,
@@ -232,6 +233,14 @@ export class ChatService {
       fairCap: this.cfg.FAIR_STREAK_CAP,
     };
     const profile = parseProfile((payload as { profile?: unknown } | undefined)?.profile);
+    // "I'd like to meet" is a Plus feature, free for women (safety; they are the scarce side).
+    if (this.cfg.PREFERENCE_NEEDS_PLUS && profile.want && profile.gender !== 'f') {
+      const id = readAccount((payload as { account?: unknown } | undefined)?.account, this.cfg.SESSION_SECRET);
+      if (!hasPlus(id ? await this.store.getAccount(id) : null, this.cfg)) {
+        metrics.rejected.inc({ reason: 'plus_required' });
+        return void socket.emit('search_rejected', { code: 'plus', message: 'Choosing who you meet is a Plus feature. Sign in to unlock it.' });
+      }
+    }
     const saveIntro = () => Promise.all([this.store.setNote(socket.id, note.note), this.store.setProfile(socket.id, profile)]);
     await saveIntro();
     let res = await this.store.search(socket.id, opts);

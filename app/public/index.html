@@ -18,7 +18,8 @@
       <span>Anonymous<b>Chat</b></span>
     </a>
     <div class="topbar-right">
-      <span class="online" title="People online now"><i class="dot"></i><span id="onlineCount">–</span> online</span>
+      <span class="online" title="People online now"><i class="dot"></i><span id="onlineCount">–</span><span class="online-word"> online</span></span>
+      <button class="btn plus-btn hidden" id="plusBtn" type="button">⭐ Plus</button>
       <button class="icon-btn" id="soundBtn" aria-label="Toggle sounds" title="Sounds">🔔</button>
       <button class="icon-btn" id="themeBtn" aria-label="Toggle theme" title="Theme">🌓</button>
     </div>
@@ -146,6 +147,34 @@
         <button type="submit" class="btn btn-danger">Report</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="plusModal" class="modal plus-modal" aria-labelledby="plusTitle">
+    <h2 id="plusTitle">⭐ Plus: choose who you meet</h2>
+    <p class="muted plus-lead">Meet <b>women</b> or <b>men</b> first. Free for women, always.</p>
+    <div class="privacy-box">
+      <b>🔒 Your privacy stays the same</b>
+      <ul>
+        <li>Strangers <b>never</b> see your name, email or photo. Chats stay anonymous.</li>
+        <li>We don't keep your name or email, only a random account number.</li>
+        <li>Messages are never saved, signed in or not.</li>
+        <li>Delete your account anytime, in one tap.</li>
+      </ul>
+    </div>
+    <div id="plusSignedOut">
+      <p id="plusBeta" class="tiny plus-beta hidden">🎉 Free during the beta: sign in and Plus is yours.</p>
+      <div id="googleBtn" class="google-btn"></div>
+      <button type="button" id="devLoginBtn" class="btn hidden">🧪 Dev sign-in (local testing only)</button>
+      <p id="plusError" class="error hidden" role="alert"></p>
+    </div>
+    <div id="plusSignedIn" class="hidden">
+      <p class="plus-status" id="plusStatus"></p>
+      <div class="modal-actions plus-account">
+        <button type="button" class="btn" id="signOutBtn">Sign out</button>
+        <button type="button" class="btn btn-danger-text" id="deleteAcctBtn">Delete account</button>
+      </div>
+    </div>
+    <div class="modal-actions"><button type="button" class="btn" data-close>Close</button></div>
   </dialog>
 
   <dialog id="feedbackModal" class="modal">

@@ -31,7 +31,7 @@ Collected while building and testing v2. Fix in the next round.
 18. Deploys cause about 5 seconds of downtime (no rolling deploy).
 19. If a whole server dies mid-chat, partners on other servers aren't told. This only matters with multiple servers.
 20. One test failed once and never again in 10+ reruns. Watch for flakiness in CI.
-21. Add browser end-to-end tests (Playwright) and a load test (k6) to CI.
+21. 🟡 Browser end-to-end tests written (`npm run test:e2e`, 4 journeys). Still to do: add `playwright` as a dev dependency and run them in CI (needs approval to add the dependency); k6 load test.
 
 ## Launch blockers (not code)
 22. Brand name and domain. "Anonymous Chat" is a placeholder.
@@ -82,5 +82,6 @@ Collected while building and testing v2. Fix in the next round.
 59. ✅ Dashboard: live count, needs-attention panel with clickable cases, today tiles with sparklines, 14-day chart per metric with hover, table view.
 60. ✅ Accepting an appeal keeps the 24h pair block; report history (reason/date/outcome, no messages) kept 180 days per device (REPORT_HISTORY_DAYS).
 61. Hourly stats so the dashboard can compare "today so far" with "yesterday at this time".
+62. ✅ Appeals no longer share the 3/day feedback limit (own limit, one per ban); feedback/appeal errors shown inside the dialog; Send disabled while sending.
 57. Ban screen could show the user a short reference code to quote in support emails (appeals no longer need it).
 55. AI moderation of every message (automated, no human reading) to make the paid tier safe. When the AI confirms a "sexual" report from the transcript, ban immediately (decided: no instant ban on a single user report before then; re-check whether "sexual" reports should weigh double once there is data).

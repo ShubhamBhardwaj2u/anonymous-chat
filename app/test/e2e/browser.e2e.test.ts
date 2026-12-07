@@ -1,0 +1,189 @@
+/**
+ * Real-browser tests: the user and moderator journeys, clicked through in Chromium.
+ * They catch what the API tests cannot: a button that does nothing, an error hidden
+ * behind a dialog, a JavaScript exception. Every test fails on any console error.
+ *
+ * Needs Playwright with Chromium (`npm run test:e2e`). Skipped when it is not installed.
+ */
+import { createRequire } from 'node:module';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { boot, flush, shutdownAll } from '../helpers.js';
+
+/*
+ * Playwright is loaded at run time (a project dependency, or one installed globally), so the
+ * type checker does not need it: these tests only use a small part of its API.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Page = any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type PW = any;
+async function loadPlaywright(): Promise<PW | null> {
+  try {
+    const name = 'playwright';
+    return (await import(name)) as PW;
+  } catch {
+    try {
+      return createRequire(import.meta.url)('playwright') as PW;
+    } catch {
+      return null;
+    }
+  }
+}
+const pw = await loadPlaywright();
+const ADMIN_TOKEN = 'test-admin-token-0123456789abcdef0123';
+
+describe.skipIf(!pw)('in a real browser', () => {
+  let browser: PW;
+  let base = '';
+  let errors: string[] = [];
+
+  beforeAll(async () => {
+    browser = await pw!.chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
+  });
+  afterAll(async () => {
+    await browser?.close();
+  });
+  beforeEach(async () => {
+    await flush();
+    errors = [];
+  });
+  afterEach(async () => {
+    for (const ctx of browser.contexts()) await ctx.close();
+    await shutdownAll();
+    expect(errors, 'browser console errors').toEqual([]);
+  });
+
+  async function start(overrides: Record<string, string> = {}) {
+    // No proxy in front of the browser, so the app must read the socket address.
+    const s = await boot({ TRUST_PROXY_HOPS: '0', ...overrides });
+    base = `http://127.0.0.1:${s.port}`;
+    return s;
+  }
+
+  /** A stranger: a fresh browser profile (its own device) that has passed the age gate. */
+  async function stranger() {
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    page.on('pageerror', (e: Error) => errors.push(e.message));
+    page.on('console', (m: { type(): string; text(): string }) => {
+      // Chrome logs every non-2xx response. These are expected answers the app handles
+      // (banned, already appealed, rate limited), not bugs: everything else fails the test.
+      const expected = /Failed to load resource: .*status of (403|409|429)\b/.test(m.text());
+      if (m.type() === 'error' && !expected) errors.push(m.text());
+    });
+    await page.goto(base);
+    return page;
+  }
+  async function startChat(page: Page) {
+    await page.click('#startBtn');
+    if (await page.locator('#ageModal[open]').count()) {
+      await page.check('#ageCheck');
+      await page.click('#ageContinue');
+    }
+  }
+  async function pairUp() {
+    const a = await stranger();
+    const b = await stranger();
+    await startChat(a);
+    await startChat(b);
+    await a.waitForSelector('#input:not([disabled])');
+    await b.waitForSelector('#input:not([disabled])');
+    return { a, b };
+  }
+  async function say(page: Page, text: string) {
+    await page.fill('#input', text);
+    await page.press('#input', 'Enter');
+  }
+  async function admin() {
+    const page = await stranger();
+    await page.goto(`${base}/admin`);
+    await page.fill('#token', ADMIN_TOKEN);
+    await page.click('#login button');
+    await page.waitForSelector('#kpis .tile');
+    return page;
+  }
+
+  it('two strangers chat, skip, and are offered to report the previous chat', async () => {
+    await start();
+    const { a, b } = await pairUp();
+    await say(a, 'hello from a');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('hello from a');
+    await b.click('#skipBtn');
+    await b.click('#skipBtn').catch(() => {});
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('Report them');
+  });
+
+  it('report → moderator bans → user appeals → moderator accepts → user can chat again', async () => {
+    await start();
+    const { a, b } = await pairUp();
+    await say(a, 'something rude');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('something rude');
+    await b.click('#reportBtn');
+    await b.locator('#reportForm input[value="harassment"]').check();
+    await b.click('#reportForm button[type="submit"]');
+
+    // Moderator bans from the case (device only, so other test browsers on 127.0.0.1 are unaffected).
+    const mod = await admin();
+    await mod.click('[data-tab="reports"]');
+    await mod.click('#reportList .case-row button.btn-primary');
+    await mod.waitForSelector('#reportDialog[open]');
+    await expect.poll(() => mod.locator('#reportDialog').innerText()).toContain('something rude');
+    await mod.click('#reportDialog button:has-text("Ban 24h")');
+    await a.waitForSelector('#banned:not(.hidden)');
+
+    // The banned user appeals: the dialog closes and confirms.
+    await a.click('#banned [data-kind="appeal"]');
+    await a.fill('#feedbackText', 'I was joking, sorry');
+    await a.click('#feedbackForm button[type="submit"]');
+    await a.waitForSelector('#feedbackModal', { state: 'hidden' });
+    await expect.poll(() => a.locator('#toasts').innerText()).toContain('Appeal sent');
+
+    // A second appeal for the same ban is refused, with the reason shown inside the dialog.
+    await a.click('#banned [data-kind="appeal"]');
+    await a.fill('#feedbackText', 'please');
+    await a.click('#feedbackForm button[type="submit"]');
+    await expect.poll(() => a.locator('#feedbackError').innerText()).toContain('already appealed');
+    expect(await a.locator('#feedbackModal[open]').count()).toBe(1);
+    await a.click('#feedbackModal [data-close]');
+
+    // The moderator finds it in Appeals, opens the case and accepts.
+    await mod.click('#reportDialog .dialog-close button').catch(() => {});
+    await mod.click('[data-tab="appeals"]');
+    await mod.waitForSelector('#appealList .appeal-row');
+    await expect.poll(() => mod.locator('#appealList').innerText()).toContain('I was joking, sorry');
+    await mod.click('#appealList button:has-text("Open case")');
+    await mod.click('#reportDialog button:has-text("Accept appeal")');
+    await expect.poll(() => mod.locator('#appealCount').innerText()).toBe('');
+
+    // The user can chat again (with someone new: the reporter stays blocked from them for 24h).
+    await a.reload();
+    const c = await stranger();
+    await startChat(a);
+    await startChat(c);
+    await a.waitForSelector('#input:not([disabled])');
+  });
+
+  it('shows feedback errors inside the dialog instead of behind it', async () => {
+    await start({ FEEDBACK_PER_DAY_PER_IP: '1' });
+    const p = await stranger();
+    for (const text of ['first idea', 'second idea']) {
+      await p.click('footer [data-open="feedbackModal"]');
+      await p.fill('#feedbackText', text);
+      await p.click('#feedbackForm button[type="submit"]');
+      if (text === 'first idea') await p.waitForSelector('#feedbackModal', { state: 'hidden' });
+    }
+    await expect.poll(() => p.locator('#feedbackError').innerText()).toContain('a lot of feedback');
+    expect(await p.locator('#feedbackModal[open]').count()).toBe(1);
+  });
+
+  it('every admin tab loads without errors', async () => {
+    await start();
+    const mod = await admin();
+    for (const tab of ['reports', 'appeals', 'bans', 'feedback', 'overview']) {
+      await mod.click(`[data-tab="${tab}"]`);
+      await mod.waitForSelector(`#${tab}:not(.hidden)`);
+    }
+    await mod.click('#metricChips .chip >> nth=0');
+    await mod.waitForSelector('#trendChart svg');
+  });
+});

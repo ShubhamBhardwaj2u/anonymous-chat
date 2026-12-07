@@ -9,7 +9,7 @@ const els = {
   tagList: $('tagList'), tagBox: $('tagBox'), interest: $('interestInput'), start: $('startBtn'),
   ageModal: $('ageModal'), ageForm: $('ageForm'), ageCheck: $('ageCheck'), ageError: $('ageError'),
   reportModal: $('reportModal'), reportForm: $('reportForm'), reportDetails: $('reportDetails'),
-  feedbackModal: $('feedbackModal'), feedbackForm: $('feedbackForm'), feedbackText: $('feedbackText'), feedbackKind: $('feedbackKind'),
+  feedbackModal: $('feedbackModal'), feedbackForm: $('feedbackForm'), feedbackError: $('feedbackError'), feedbackSend: $('feedbackSend'), feedbackText: $('feedbackText'), feedbackKind: $('feedbackKind'),
   banText: $('banText'), toasts: $('toasts'), sound: $('soundBtn'), theme: $('themeBtn'),
 };
 
@@ -540,19 +540,30 @@ document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('cli
 
 els.feedbackForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const res = await fetch('/api/feedback', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-device-token': store.get('device', '') },
-    body: JSON.stringify({ text: els.feedbackText.value, kind: els.feedbackKind.value }),
-  }).catch(() => null);
-  const body = res ? await res.json().catch(() => ({})) : {};
-  if (res?.ok) {
-    els.feedbackModal.close();
-    els.feedbackForm.reset();
-    toast(body.appeal ? 'Appeal sent. A moderator will review it together with the report.' : 'Thanks! We read every message.');
-  } else if (res?.status === 409) toast('You already appealed this ban. A moderator will review it.');
-  else toast(res?.status === 429 ? 'You\'ve sent a lot of feedback today. Try again tomorrow.' : 'Could not send. Please try again.');
+  // Errors are shown inside the dialog: a toast would sit behind its backdrop, unseen.
+  const error = (text) => { els.feedbackError.textContent = text; els.feedbackError.classList.remove('hidden'); };
+  els.feedbackError.classList.add('hidden');
+  els.feedbackSend.disabled = true;
+  try {
+    const res = await fetch('/api/feedback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-device-token': store.get('device', '') },
+      body: JSON.stringify({ text: els.feedbackText.value, kind: els.feedbackKind.value }),
+    }).catch(() => null);
+    const body = res ? await res.json().catch(() => ({})) : {};
+    if (res?.ok) {
+      els.feedbackModal.close();
+      els.feedbackForm.reset();
+      toast(body.appeal ? 'Appeal sent. A moderator will review it together with the report.' : 'Thanks! We read every message.');
+    } else if (res?.status === 409) error('You already appealed this ban. A moderator will review it.');
+    else if (res?.status === 429) error(els.feedbackKind.value === 'appeal' ? 'Too many appeals today. Please try again tomorrow.' : 'You\'ve sent a lot of feedback today. Try again tomorrow.');
+    else if (res?.status === 400) error('Please write at least a few words.');
+    else error('Could not send. Check your connection and try again.');
+  } finally {
+    els.feedbackSend.disabled = false;
+  }
 });
+els.feedbackModal.addEventListener('close', () => els.feedbackError.classList.add('hidden'));
 
 els.sound.classList.toggle('off', !soundOn);
 els.sound.addEventListener('click', () => { soundOn = !soundOn; store.set('sound', soundOn); els.sound.classList.toggle('off', !soundOn); });

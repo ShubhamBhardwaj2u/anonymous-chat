@@ -542,6 +542,19 @@ describe('appeals', () => {
     await expect(getSession(port, a.ip, a.device)).rejects.toMatchObject({ status: 403 });
   });
 
+  it('a banned user can appeal even after using up the feedback limit', async () => {
+    const { port } = await boot({ FEEDBACK_PER_DAY_PER_DEVICE: '1' });
+    const { a, b } = await pair(port);
+    const fb = await fetch(`http://127.0.0.1:${port}/api/feedback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': a.ip, 'x-device-token': a.device },
+      body: JSON.stringify({ text: 'nice app', kind: 'idea' }),
+    });
+    expect(fb.status).toBe(200);
+    await emitAck(b, 'report', { reason: 'underage' });
+    expect(await (await appeal(port, a.ip, a.device)).json()).toEqual({ ok: true, appeal: true });
+  });
+
   it('an appeal from someone who is not banned is plain feedback', async () => {
     const { port } = await boot();
     const s = await getSession(port, '7.7.7.7');

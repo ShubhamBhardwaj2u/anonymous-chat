@@ -131,9 +131,10 @@
         <option value="other">💬 Other</option>
       </select>
       <textarea id="feedbackText" minlength="3" maxlength="2000" rows="5" required placeholder="What's on your mind?"></textarea>
+      <p id="feedbackError" class="error hidden" role="alert"></p>
       <div class="modal-actions">
         <button type="button" class="btn" data-close>Cancel</button>
-        <button type="submit" class="btn btn-primary">Send</button>
+        <button type="submit" class="btn btn-primary" id="feedbackSend">Send</button>
       </div>
     </form>
   </dialog>

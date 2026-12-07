@@ -118,18 +118,22 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
     if (!body.success) return void res.status(400).json({ error: 'invalid' });
     const ip = ipOf(req);
     const dev = readDevice(req.headers['x-device-token'], cfg.SESSION_SECRET);
-    const okDevice = !dev || (await store.hit('feedback:d', dev, cfg.FEEDBACK_PER_DAY_PER_DEVICE, 86400));
-    const okIp = await store.hit('feedback:i', ip, cfg.FEEDBACK_PER_DAY_PER_IP, 86400);
-    if (!okDevice || !okIp) return void res.status(429).json({ error: 'rate_limited' });
+
     if (body.data.kind === 'appeal') {
       // An appeal from someone who is banned is linked to that ban (and its report) automatically.
+      // It has its own limit (it is already one per ban), so earlier feedback never blocks an appeal.
       const active = await store.activeBanTarget(dev, ip);
       if (active) {
+        if (!(await store.hit('appeal:d', dev ?? ip, 10, 86400))) return void res.status(429).json({ error: 'rate_limited' });
         const appeal = await store.createAppeal({ text: body.data.text, dev, ip, ...active }, cfg.REPORT_RETENTION_DAYS);
         if (!appeal) return void res.status(409).json({ error: 'already_appealed' });
         return void res.json({ ok: true, appeal: true });
       }
     }
+
+    const okDevice = !dev || (await store.hit('feedback:d', dev, cfg.FEEDBACK_PER_DAY_PER_DEVICE, 86400));
+    const okIp = await store.hit('feedback:i', ip, cfg.FEEDBACK_PER_DAY_PER_IP, 86400);
+    if (!okDevice || !okIp) return void res.status(429).json({ error: 'rate_limited' });
     await store.addFeedback(ip, dev, body.data.text, body.data.kind);
     res.json({ ok: true });
   });

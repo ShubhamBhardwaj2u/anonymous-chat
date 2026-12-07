@@ -30,6 +30,7 @@ async function loadPlaywright(): Promise<PW | null> {
   }
 }
 const pw = await loadPlaywright();
+if (!pw && process.env.E2E_REQUIRED) throw new Error('playwright is not installed (E2E_REQUIRED is set)');
 const ADMIN_TOKEN = 'test-admin-token-0123456789abcdef0123';
 
 describe.skipIf(!pw)('in a real browser', () => {

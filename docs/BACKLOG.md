@@ -31,7 +31,7 @@ Collected while building and testing v2. Fix in the next round.
 18. Deploys cause about 5 seconds of downtime (no rolling deploy).
 19. If a whole server dies mid-chat, partners on other servers aren't told. This only matters with multiple servers.
 20. One test failed once and never again in 10+ reruns. Watch for flakiness in CI.
-21. 🟡 Browser end-to-end tests written (`npm run test:e2e`, 4 journeys). Still to do: add `playwright` as a dev dependency and run them in CI (needs approval to add the dependency); k6 load test.
+21. ✅ Browser end-to-end tests (`npm run test:e2e`, 5 journeys) run in CI with Playwright.
 
 ## Launch blockers (not code)
 22. Brand name and domain. "Anonymous Chat" is a placeholder.
@@ -86,3 +86,22 @@ Collected while building and testing v2. Fix in the next round.
 63. ✅ Stranger note: optional 40-char line (was 80, shortened) shown to the partner when the chat starts ("Looking for female 24, into music" is fine). Refused: ages under 18, usernames/phone numbers/other apps, links, blocked words. Kept in the report as evidence.
 57. Ban screen could show the user a short reference code to quote in support emails (appeals no longer need it).
 55. AI moderation of every message (automated, no human reading) to make the paid tier safe. When the AI confirms a "sexual" report from the transcript, ban immediately (decided: no instant ban on a single user report before then; re-check whether "sexual" reports should weigh double once there is data).
+
+## Phase B (current): more women, fair matching, private rooms, friends
+Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
+- P1. Onboarding: optional gender and country, with "prefer not to say" (#49).
+- P2. Soft "prefer women/men" setting (free), with a fairness cap so women aren't flooded. Safe mode on by default for women; two-way filter (#52).
+- P3. **Private rooms** (free; brings new users in by invitation).
+  - "Create private room" gives a secret link/code with 128-bit randomness, not guessable.
+  - Exactly 2 seats: the room locks once the second person joins. An optional PIN guards against a leaked link.
+  - Nothing stored. The room expires after it is idle (e.g. 24h) and can be ended by either person.
+  - Same 18+ gate, rate limits and Report button as random chat. A report closes the room.
+- P4. **Friends** (paid to send a request; free to accept).
+  - After a chat, either person can send "Add as friend". It needs both to accept, never one-sided.
+  - Friends get a permanent private room, plus "online now" and a notification when the friend is waiting.
+  - Unfriend or block at any time, which deletes the link.
+  - Needs a durable identity: optional account (#50). Device-only friends are lost if browser data is cleared.
+- P5. Topic rooms (study, music, cricket…) so the site isn't only about dating.
+- P6. Trust score: did the stated gender match what partners reported? Skipping is never punished.
+- P7. Admin roles + 2FA + audit log (#53, #4); super-admin dashboards (#54).
+- After Phase B: payments (#51). Deferred: everything not ✅ above, especially the launch blockers (#22–24, #31) and the first Azure deploy.

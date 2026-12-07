@@ -108,7 +108,7 @@ services:
     logging: *logging
 
   node-exporter:
-    image: prom/node-exporter:v1.9.1
+    image: prom/node-exporter:v1.13.1
     profiles: [monitoring]
     restart: unless-stopped
     pid: host

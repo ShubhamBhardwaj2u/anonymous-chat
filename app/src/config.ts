@@ -83,6 +83,12 @@ const schema = z.object({
   /** How long report records (incl. evidence transcript) are retained. */
   REPORT_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
 
+  /**
+   * How long a slim record of each report (reason, date, outcome; never messages) is kept per
+   * device, so moderators can see repeat offenders after the full report has expired.
+   */
+  REPORT_HISTORY_DAYS: z.coerce.number().int().positive().default(180),
+
   /** How often idle chats / stale searches are checked. */
   SWEEP_INTERVAL_MS: z.coerce.number().int().positive().default(15_000),
 

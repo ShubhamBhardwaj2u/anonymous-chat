@@ -79,5 +79,8 @@ Collected while building and testing v2. Fix in the next round.
 54. Super admin dashboards: live sessions by gender, supply vs demand, wait times, revenue.
 56. ✅ Admin: appeals tab, appeals linked to their ban and report, bans link to their report, short colour-coded ids, "Active bans" vs "Bans issued" on the dashboard, unblock pair.
 58. ✅ Admin case queue: compact rows, filters (high priority / appealed / repeat offenders), case screen with sections, earlier reports against the device, child-safety reminder, next case opens after each decision, bans grouped per case.
+59. ✅ Dashboard: live count, needs-attention panel with clickable cases, today tiles with sparklines, 14-day chart per metric with hover, table view.
+60. ✅ Accepting an appeal keeps the 24h pair block; report history (reason/date/outcome, no messages) kept 180 days per device (REPORT_HISTORY_DAYS).
+61. Hourly stats so the dashboard can compare "today so far" with "yesterday at this time".
 57. Ban screen could show the user a short reference code to quote in support emails (appeals no longer need it).
 55. AI moderation of every message (automated, no human reading) to make the paid tier safe. When the AI confirms a "sexual" report from the transcript, ban immediately (decided: no instant ban on a single user report before then; re-check whether "sexual" reports should weigh double once there is data).

@@ -30,6 +30,7 @@ export async function startServer(cfg: Config, port = cfg.PORT): Promise<Running
   const pub = createRedis(cfg.REDIS_URL, log, 'pub');
   const sub = pub.duplicate();
   const store = new Store(redis, cfg.REDIS_PREFIX);
+  store.setHistoryDays(cfg.REPORT_HISTORY_DAYS);
   const filter = new ContentFilter(cfg.MAX_MESSAGE_LENGTH, cfg.BLOCKED_TERMS_FILE);
 
   let chat!: ChatService;

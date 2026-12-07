@@ -73,6 +73,8 @@ export interface Report {
   appealIds?: string[];
 }
 
+export type ReportHistoryEntry = Pick<Report, 'id' | 'createdAt' | 'reason' | 'status' | 'resolution'>;
+
 /**
  * A banned user's request to lift their ban. It is linked automatically to the ban
  * that is in force for the sender's device/IP, and through it to the report that caused it,
@@ -355,27 +357,42 @@ export class Store {
     const report: Report = { ...r, id: randomUUID(), createdAt: Date.now(), status: 'open' };
     const ttl = retentionDays * DAY;
     const score = report.priority === 'high' ? report.createdAt + 10 * 365 * DAY * 1000 : report.createdAt;
-    const history = this.k('devreports', report.reportedDevice);
     await this.redis
       .multi()
       .set(this.k('rep', report.id), JSON.stringify(report), 'EX', ttl)
       .zadd(this.k('reports', 'open'), score, report.id)
-      .zadd(history, report.createdAt, report.id)
-      .zremrangebyscore(history, 0, report.createdAt - ttl * 1000)
-      .expire(history, ttl)
       .exec();
+    await this.recordHistory(report);
     return report;
   }
 
-  /** Earlier reports against a device (newest first), so a moderator can spot repeat offenders. */
-  async reportsAgainst(dev: string, limit = 20): Promise<Pick<Report, 'id' | 'createdAt' | 'reason' | 'status' | 'resolution'>[]> {
-    const ids = await this.redis.zrevrange(this.k('devreports', dev), 0, limit - 1);
-    if (!ids.length) return [];
-    const raws = await this.redis.mget(...ids.map((id) => this.k('rep', id)));
-    return raws
-      .filter((r): r is string => !!r)
-      .map((r) => JSON.parse(r) as Report)
-      .map(({ id, createdAt, reason, status, resolution }) => ({ id, createdAt, reason, status, resolution }));
+  /**
+   * A slim record of every report against a device (reason, date, outcome: no messages), kept
+   * longer than the reports themselves (historyDays), so repeat offenders stay visible even
+   * after a report expires or an appeal was accepted.
+   */
+  private historyDays = 180;
+  setHistoryDays(days: number): void {
+    this.historyDays = days;
+  }
+
+  private async recordHistory(r: Report): Promise<void> {
+    const key = this.k('devhist', r.reportedDevice);
+    const entry: ReportHistoryEntry = { id: r.id, createdAt: r.createdAt, reason: r.reason, status: r.status, resolution: r.resolution };
+    await this.redis.multi().hset(key, r.id, JSON.stringify(entry)).expire(key, this.historyDays * DAY).exec();
+  }
+
+  /** Reports against a device within the history window, newest first. */
+  async reportsAgainst(dev: string, limit = 20): Promise<ReportHistoryEntry[]> {
+    const key = this.k('devhist', dev);
+    const all = Object.values(await this.redis.hgetall(key)).map((v) => JSON.parse(v) as ReportHistoryEntry);
+    const cutoff = Date.now() - this.historyDays * DAY * 1000;
+    const old = all.filter((e) => e.createdAt < cutoff);
+    if (old.length) await this.redis.hdel(key, ...old.map((e) => e.id));
+    return all
+      .filter((e) => e.createdAt >= cutoff)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, limit);
   }
 
   async getReport(id: string): Promise<Report | null> {
@@ -405,6 +422,7 @@ export class Store {
       .set(key, JSON.stringify(report), 'KEEPTTL')
       .zrem(this.k('reports', 'open'), id)
       .exec();
+    await this.recordHistory(report);
     return report;
   }
 

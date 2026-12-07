@@ -159,26 +159,166 @@ async function openCase(id, queue = []) {
 }
 
 // ------------------------------------------------------------------ overview
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const svg = (tag, attrs = {}, ...children) => {
+  const e = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  for (const c of children) if (c) e.append(c);
+  return e;
+};
+const fmt = (n) => Number(n ?? 0).toLocaleString();
+
+/** The metrics the dashboard can chart, oldest → newest. */
+const METRICS = {
+  visitors: { label: 'Visitors', help: 'Different browsers that opened the site' },
+  matches: { label: 'Chats', help: 'Chats started (two strangers matched)' },
+  messages: { label: 'Messages', help: 'Messages sent' },
+  searches: { label: 'Searches', help: 'Times someone pressed Start / New chat' },
+  reports: { label: 'Reports', help: 'Reports filed (by users and the filter)' },
+  bans: { label: 'Bans issued', help: 'Bans created, incl. lifted/expired (device + IP = 2)' },
+};
+let chartMetric = 'matches';
+
+/** Tiny 14-day trend line for a stat tile. Single series, so no legend: the tile names it. */
+function sparkline(values) {
+  const w = 120, h = 32, max = Math.max(1, ...values);
+  const pts = values.map((v, i) => [(i / Math.max(1, values.length - 1)) * (w - 6) + 3, h - 4 - (v / max) * (h - 10)]);
+  const d = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const [lx, ly] = pts[pts.length - 1];
+  return svg('svg', { viewBox: `0 0 ${w} ${h}`, class: 'spark', 'aria-hidden': 'true' },
+    svg('path', { d: `${d} L${lx},${h} L3,${h} Z`, class: 'spark-area' }),
+    svg('path', { d, class: 'spark-line' }),
+    svg('circle', { cx: lx, cy: ly, r: 3.5, class: 'spark-dot' }));
+}
+
+/**
+ * A stat tile: today's value so far, yesterday's full-day value for reference, 14-day sparkline.
+ * Today is still running, so no red/green "change": comparing a half day with a full day would
+ * always look like a drop in the morning.
+ */
+function statTile({ label, value, prev, series, onClick, suffix = '', help }) {
+  return el(onClick ? 'button' : 'div', { className: `tile${onClick ? ' link' : ''}`, type: onClick ? 'button' : undefined, onclick: onClick || null, title: help || '' },
+    el('span', { className: 'tile-label', textContent: label }),
+    el('b', { className: 'tile-value', textContent: `${fmt(value)}${suffix}` }),
+    prev === undefined || prev === null ? null : el('span', { className: 'delta', textContent: `yesterday ${fmt(prev)}${suffix}` }),
+    series ? sparkline(series) : null);
+}
+
+/** Column chart for one metric over 14 days, with a hover/focus tooltip on each column. */
+function columnChart(days, key) {
+  const W = 900, H = 240, L = 44, R = 12, T = 16, B = 28;
+  const values = days.map((d) => Number(d[key] ?? 0));
+  const rawMax = Math.max(1, ...values);
+  const step = Math.pow(10, Math.floor(Math.log10(rawMax)));
+  const max = Math.ceil(rawMax / step) * step || 1;
+  const slot = (W - L - R) / values.length;
+  const bw = Math.min(24, slot * 0.6);
+  const y = (v) => T + (H - T - B) * (1 - v / max);
+  const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': `${METRICS[key].label}, last ${values.length} days` });
+  for (const t of [0, max / 2, max]) {
+    root.append(svg('line', { x1: L, x2: W - R, y1: y(t), y2: y(t), class: 'grid-line' }));
+    const lab = svg('text', { x: L - 8, y: y(t) + 4, class: 'axis-label', 'text-anchor': 'end' });
+    lab.textContent = t >= 10000 ? `${Math.round(t / 1000)}K` : fmt(Math.round(t));
+    root.append(lab);
+  }
+  const tip = $('chartTip');
+  values.forEach((v, i) => {
+    const x = L + slot * i + (slot - bw) / 2;
+    const top = y(v), h = Math.max(0, y(0) - top);
+    const r = Math.min(4, h);
+    // 4px rounded data-end, square at the baseline
+    const d = h <= 0 ? '' : `M${x},${y(0)} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${y(0)} Z`;
+    const g = svg('g', { class: 'col', tabindex: '0', 'aria-label': `${days[i].date}: ${fmt(v)} ${METRICS[key].label}` },
+      svg('rect', { x: L + slot * i, y: T, width: slot, height: H - T - B, class: 'hit' }),
+      d ? svg('path', { d, class: `bar${i === values.length - 1 ? ' today' : ''}` }) : null);
+    const show = () => {
+      tip.replaceChildren(el('b', { textContent: fmt(v) }), el('span', { textContent: ` ${METRICS[key].label}` }), el('div', { className: 'muted', textContent: i === values.length - 1 ? `${days[i].date} (today so far)` : days[i].date }));
+      const box = root.getBoundingClientRect();
+      const frac = (x + bw / 2) / W;
+      tip.style.left = `${frac * box.width}px`;
+      // keep the tooltip inside the chart at both edges
+      tip.style.transform = `translate(${frac > 0.85 ? '-100%' : frac < 0.15 ? '0%' : '-50%'}, calc(-100% - 10px))`;
+      tip.style.top = `${(top / H) * box.height}px`;
+      tip.hidden = false;
+      g.classList.add('hover');
+    };
+    const hide = () => { tip.hidden = true; g.classList.remove('hover'); };
+    g.addEventListener('pointerenter', show); g.addEventListener('focus', show);
+    g.addEventListener('pointerleave', hide); g.addEventListener('blur', hide);
+    root.append(g);
+    if (i % 2 === values.length % 2 || i === values.length - 1) {
+      const lab = svg('text', { x: L + slot * i + slot / 2, y: H - 8, class: 'axis-label', 'text-anchor': 'middle' });
+      lab.textContent = i === values.length - 1 ? 'Today' : days[i].date.slice(5);
+      root.append(lab);
+    }
+  });
+  // Direct label on today's column only (selective labelling).
+  const last = values[values.length - 1];
+  const tl = svg('text', { x: L + slot * (values.length - 1) + slot / 2, y: y(last) - 6, class: 'value-label', 'text-anchor': 'middle' });
+  tl.textContent = fmt(last);
+  root.append(tl);
+  return root;
+}
+
+let lastOverview = null;
+function renderTrend() {
+  const o = lastOverview;
+  if (!o) return;
+  const days = [...o.days].reverse(); // oldest → newest
+  $('metricChips').replaceChildren(...Object.entries(METRICS).map(([key, m]) => el('button', {
+    type: 'button', className: `chip${chartMetric === key ? ' active' : ''}`, textContent: m.label, title: m.help,
+    onclick: () => { chartMetric = key; renderTrend(); },
+  })));
+  const total = days.reduce((n, d) => n + Number(d[chartMetric] ?? 0), 0);
+  $('trendTitle').textContent = `${METRICS[chartMetric].label} · last 14 days`;
+  $('trendTotal').textContent = `${fmt(total)} total`;
+  $('trendChart').replaceChildren(columnChart(days, chartMetric));
+}
+
 async function loadOverview() {
-  const o = await api('/overview');
-  const today = o.days[0] || {};
+  const [o, reports] = await Promise.all([api('/overview'), api('/reports')]);
+  lastOverview = o;
+  const days = [...o.days].reverse();
+  const today = o.days[0] || {}, yesterday = o.days[1] || {};
+  const series = (k) => days.map((d) => Number(d[k] ?? 0));
+  const rate = (a, b) => (Number(b) ? (Number(a) / Number(b)) * 100 : 0);
+
+  // Live
+  $('liveOnline').textContent = fmt(o.online);
+  $('liveQueue').textContent = `${fmt(o.queue.random)} waiting for a match`;
+  $('liveUpdated').textContent = `updated ${new Date().toLocaleTimeString()}`;
+
+  // Needs attention
+  const att = [
+    ['Open reports', o.openReports.total, o.openReports.high ? `${o.openReports.high} high priority` : 'none high priority', 'reports', o.openReports.high > 0],
+    ['Open appeals', o.openAppeals, 'waiting for a decision', 'appeals', false],
+    ['Active bans', o.activeBans, 'in force right now', 'bans', false],
+  ];
+  $('attention').replaceChildren(...att.map(([label, n, sub, tab, urgent]) => el('button', {
+    type: 'button', className: `att${urgent ? ' urgent' : ''}${n ? '' : ' zero'}`, onclick: () => openTab(tab),
+  }, el('b', { textContent: fmt(n) }), el('span', { textContent: label }), el('small', { className: 'muted', textContent: sub }))));
+  const top = reports.slice(0, 4);
+  const queue = reports.map((r) => r.id);
+  $('topCases').replaceChildren(...[].concat(top.length
+    ? [...top.map((r) => caseRow(r, () => openCase(r.id, queue))),
+      reports.length > top.length ? el('button', { type: 'button', className: 'link-more', textContent: `See all ${reports.length} open reports →`, onclick: () => openTab('reports') }) : null]
+    : [el('p', { className: 'muted', textContent: '🎉 Nothing waiting. All reports are handled.' })]).filter(Boolean));
+
+  // Today
   $('kpis').replaceChildren(
-    ...[
-      ['Online now', o.online],
-      ['Waiting in queue', o.queue.random],
-      ['Visitors today', today.visitors],
-      ['Chats today', today.matches],
-      ['Reports today', today.reports],
-      ['Active bans', o.activeBans, 'bans'],
-      ['Open appeals', o.openAppeals, 'appeals'],
-    ].map(([label, v, tab]) => el('div', { className: `kpi${tab ? ' link' : ''}`, onclick: tab ? () => openTab(tab) : null },
-      el('b', { textContent: Number(v ?? 0).toLocaleString() }), el('span', { textContent: label }))),
+    statTile({ label: 'Visitors', value: today.visitors, prev: yesterday.visitors, series: series('visitors'), help: METRICS.visitors.help }),
+    statTile({ label: 'Chats', value: today.matches, prev: yesterday.matches, series: series('matches'), help: METRICS.matches.help }),
+    statTile({ label: 'Messages', value: today.messages, prev: yesterday.messages, series: series('messages'), help: METRICS.messages.help }),
+    statTile({ label: 'Match rate', value: Math.round(rate(today.matches, today.searches)), prev: Math.round(rate(yesterday.matches, yesterday.searches)), suffix: '%', series: days.map((d) => rate(d.matches, d.searches)), help: 'Chats ÷ searches. Low = people wait or give up.' }),
+    statTile({ label: 'Reports', value: today.reports, prev: yesterday.reports, series: series('reports'), onClick: () => openTab('reports'), help: 'Open the Reports tab' }),
+    statTile({ label: 'Reports / 100 chats', value: Number(rate(today.reports, today.matches).toFixed(1)), prev: Number(rate(yesterday.reports, yesterday.matches).toFixed(1)), series: days.map((d) => rate(d.reports, d.matches)), help: 'Safety health. Rising = more abuse or a spam wave.' }),
   );
+
+  renderTrend();
   $('days').replaceChildren(
     ...o.days.map((d) =>
       el('tr', {}, el('td', { textContent: d.date }),
-        ...['visitors', 'searches', 'matches', 'messages', 'reports', 'bans'].map((k) => el('td', { className: 'num', textContent: Number(d[k]).toLocaleString() }))),
-    ),
+        ...['visitors', 'searches', 'matches', 'messages', 'reports', 'bans'].map((k) => el('td', { className: 'num', textContent: fmt(d[k]) })))),
   );
 }
 

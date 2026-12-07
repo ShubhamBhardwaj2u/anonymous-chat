@@ -75,7 +75,7 @@ trust scores for anything that is paid for.
 | Escalation | Reports from **different** devices within 24h: 1 = pair block only, 2 = 15 min, 3 = 1 h, 4 = 6 h, 5+ = 24 h + high priority (all device cooldowns). `underage`/`illegal` = at least 1 h + high priority, and the IP too for at most 1 h |
 | Illegal content | `BLOCKED_TERMS_FILE` regex list → message dropped, chat ended, high-priority auto-report |
 | Moderators | `/admin` panel: review reports with transcripts, ban the device (24h / 7d / permanent, optionally the IP for up to 1 h), lift bans, read appeals and lift the ban they refer to |
-| Privacy | Raw IPs never stored (HMAC-SHA256 hash, IPv6 grouped by /64). Messages are never logged. Transcripts auto-delete 5 min after a chat unless reported. No access logs. |
+| Privacy | Raw IPs never stored (HMAC-SHA256 hash, IPv6 grouped by /64). Messages are never logged. Transcripts auto-delete 5 min after a chat unless reported. Reports (with evidence) are kept 30 days; a slim history per device (reason, date, outcome, no messages) 180 days, to spot repeat offenders. No access logs. |
 
 ## Redis key map (`ac:` prefix)
 
@@ -89,6 +89,8 @@ trust scores for anything that is paid for.
 | `ban:d:<device>`, `ban:i:<ipHash>` | string (JSON) | ban length (IP: max 1 h) | cooldowns and bans |
 | `reported:<device>` | zset | 24h | distinct reporting devices (escalation) |
 | `rep:<id>`, `reports:open` | string, zset | 30d | report records and moderation queue |
+| `devhist:<device>` | hash | 180d | slim report history per device (reason, date, outcome) |
+| `appeal:<id>`, `appeals:open` | string, zset | 30d | ban appeals, linked to the ban and its report |
 | `rl:<bucket>:<device or ipHash>:<window>` | counter | window | rate limits, admin login lockout (`admin_fail`) |
 | `stats:<date>`, `uv:<date>` | hash, HyperLogLog | 400d | daily KPIs, unique visitors (anonymous) |
 | `nodes` | hash | – | per-replica connection counts → "N online" |

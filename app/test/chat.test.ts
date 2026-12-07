@@ -488,7 +488,7 @@ describe('appeals', () => {
     expect(await (await fetch(`${base}/feedback`, { headers: ADMIN })).json()).toHaveLength(0);
   });
 
-  it('accepting lifts the bans, the pair block and the report', async () => {
+  it('accepting lifts the bans and closes the report, but keeps the pair block and the history', async () => {
     const { port } = await boot();
     const base = `http://127.0.0.1:${port}/api/admin`;
     const { a, b } = await pair(port);
@@ -500,12 +500,20 @@ describe('appeals', () => {
     expect(await (await fetch(`${base}/bans`, { headers: ADMIN })).json()).toHaveLength(0);
     expect(await (await fetch(`${base}/reports`, { headers: ADMIN })).json()).toHaveLength(0);
     expect(await (await fetch(`${base}/appeals`, { headers: ADMIN })).json()).toHaveLength(0);
-    // the two can be matched again
-    const m = once(a, 'matched');
+    // the reporter is still never matched with that person (24h)
     a.emit('search', {});
     await once(a, 'searching');
     b.emit('search', {});
+    await once(b, 'searching');
+    await noEvent(a, 'matched');
+    // ...and a later report against the same device shows this one, with its outcome
+    const c = await client(port);
+    const m = once(a, 'matched');
+    c.emit('search', {});
     await m;
+    await emitAck(c, 'report', { reason: 'spam' });
+    const [later] = await (await fetch(`${base}/reports`, { headers: ADMIN })).json();
+    expect(later.history).toEqual([expect.objectContaining({ reason: 'illegal', status: 'dismissed', resolution: expect.stringContaining('appeal accepted') })]);
   });
 
   it('rejecting keeps the ban; banning from the report closes open appeals', async () => {

@@ -165,6 +165,10 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
       online: await store.heartbeat(chat().nodeId, chat().localConnections, 20_000),
       queue: await store.queueSizes(),
       activeBans: (await store.listBans()).length,
+      openReports: await (async () => {
+        const open = await store.listOpenReports(500);
+        return { total: open.length, high: open.filter((r) => r.priority === 'high').length };
+      })(),
       openAppeals: await store.countOpenAppeals(),
       days: await store.dailyStats(14),
     });
@@ -193,11 +197,14 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
     res.json({ removed: await store.unblockPair(r.reporterDevice, r.reportedDevice) });
   });
 
-  /** Everything a false report did is undone: bans, pair block and its weight in escalation. */
+  /**
+   * A false report is undone: its bans and its weight in escalation. Two things stay on purpose:
+   * the 24h pair block (the reporter did not want to talk to that person, true or not), and the
+   * report in the device's history (marked as dismissed), so a later report shows the full story.
+   */
   const undoReport = async (r: Report) => {
     await store.unban({ kind: 'device', id: r.reportedDevice });
     await store.unban({ kind: 'ip', id: r.reportedIp });
-    await store.unblockPair(r.reporterDevice, r.reportedDevice);
     await store.forgetReportAgainst(r.reportedDevice, r.reporterDevice);
   };
   const closeAppeals = async (r: Report, status: 'accepted' | 'rejected', resolution: string) => {

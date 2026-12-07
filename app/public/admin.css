@@ -83,3 +83,60 @@ td.actions { white-space: nowrap; }
 .dialog-close { align-items: center; justify-content: space-between; gap: 12px; }
 .report-dialog { max-height: 90vh; overflow: auto; }
 .report-dialog .report { margin: 0; }
+
+/* ------------------------------------------------------------- dashboard */
+.card { background: var(--bg-2); border: 1px solid var(--border); border-radius: 16px; padding: 16px; }
+.dash-top { display: grid; grid-template-columns: minmax(220px, 280px) 1fr; gap: 14px; margin-bottom: 18px; align-items: start; }
+@media (max-width: 760px) { .dash-top { grid-template-columns: 1fr; } }
+.live { display: grid; gap: 2px; align-content: start; }
+.live-head { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: #16a34a; box-shadow: 0 0 0 0 rgb(22 163 74 / .5); animation: pulse 2s infinite; }
+@keyframes pulse { 70% { box-shadow: 0 0 0 8px rgb(22 163 74 / 0); } 100% { box-shadow: 0 0 0 0 rgb(22 163 74 / 0); } }
+@media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
+.hero { font-size: 56px; line-height: 1.05; font-variant-numeric: tabular-nums; margin-top: 4px; }
+.attention-card h3, .trend h3, .dash-h { margin: 0 0 10px; font-size: 15px; }
+.dash-h { margin: 6px 0 10px; }
+.attention { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+.att { display: grid; text-align: left; gap: 1px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; color: var(--text); font: inherit; cursor: pointer; }
+.att b { font-size: 24px; font-variant-numeric: tabular-nums; }
+.att span { font-weight: 600; font-size: 14px; }
+.att:hover { border-color: var(--accent); }
+.att.urgent { border-color: var(--danger); }
+.att.urgent b { color: var(--danger); }
+.att.zero b { color: var(--muted); }
+#topCases .case-row { margin-bottom: 6px; padding: 8px 12px; }
+.link-more { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 4px 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.tile { display: grid; gap: 2px; text-align: left; background: var(--bg-2); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; color: var(--text); font: inherit; }
+.tile.link { cursor: pointer; }
+.tile.link:hover { border-color: var(--accent); }
+.tile-label { font-size: 13px; color: var(--muted); font-weight: 600; }
+.tile-value { font-size: 28px; font-variant-numeric: tabular-nums; }
+.delta { font-size: 12px; font-weight: 600; color: var(--muted); }
+.delta.up { color: #15803d; }
+.delta.down { color: #b91c1c; }
+[data-theme="dark"] .delta.up { color: #4ade80; }
+[data-theme="dark"] .delta.down { color: #f87171; }
+.spark { width: 100%; height: 32px; margin-top: 4px; }
+.spark-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.spark-area { fill: var(--accent); opacity: .1; }
+.spark-dot { fill: var(--accent); stroke: var(--bg-2); stroke-width: 2; }
+.trend { margin-bottom: 18px; }
+.trend-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+.trend-head h3 { margin: 0; }
+.chart-wrap { position: relative; }
+.chart { width: 100%; height: auto; display: block; overflow: visible; }
+.grid-line { stroke: var(--border); stroke-width: 1; }
+.axis-label { fill: var(--muted); font-size: 12px; }
+.value-label { fill: var(--text); font-size: 12px; font-weight: 700; }
+.bar { fill: var(--accent); opacity: .55; }
+.bar.today { opacity: 1; }
+.col .hit { fill: transparent; }
+.col:hover .bar, .col.hover .bar, .col:focus .bar { opacity: 1; }
+.col:focus { outline: none; }
+.col:focus .hit { stroke: var(--accent); stroke-width: 1; }
+.chart-tip { position: absolute; transform: translate(-50%, calc(-100% - 10px)); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; font-size: 13px; pointer-events: none; white-space: nowrap; box-shadow: 0 4px 14px rgb(0 0 0 / .12); }
+.chart-tip b { font-size: 15px; }
+.table-view { margin-top: 10px; }
+.table-view summary { cursor: pointer; color: var(--muted); font-weight: 600; font-size: 14px; }
+.table-view table { margin-top: 8px; }

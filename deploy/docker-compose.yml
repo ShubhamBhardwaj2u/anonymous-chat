@@ -92,7 +92,7 @@ services:
     logging: *logging
 
   grafana:
-    image: grafana/grafana-oss:12.1.0
+    image: grafana/grafana-oss:13.0.2
     profiles: [monitoring]
     restart: unless-stopped
     # Only reachable through an SSH tunnel: ssh -L 3001:localhost:3001 <vm>

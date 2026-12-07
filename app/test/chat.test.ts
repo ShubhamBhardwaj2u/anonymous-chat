@@ -297,7 +297,7 @@ describe('matching and messaging', () => {
     const signIn = async (port: number, name: string) =>
       (await (await fetch(`http://127.0.0.1:${port}/api/auth/dev`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) })).json()) as { account: string; plus: boolean };
 
-    it('lets women choose who they meet for free; others need Plus', async () => {
+    it('lets women (and anyone wanting men) choose for free; meeting women needs Plus', async () => {
       const { port } = await boot({ AUTH_DEV_LOGIN: 'true', PLUS_FREE_WITH_ACCOUNT: 'false' });
       const woman = await client(port);
       const ok = once(woman, 'searching');
@@ -313,6 +313,11 @@ describe('matching and messaging', () => {
       const no2 = once(man, 'search_rejected');
       man.emit('search', { profile: { gender: 'm', want: 'f' }, account });
       expect(await no2).toMatchObject({ code: 'plus' });
+      // "meet men" is free for everyone
+      const men = await client(port);
+      const free = once(men, 'searching');
+      men.emit('search', { profile: { gender: 'm', want: 'm' } });
+      await free;
       const anyone = once(man, 'matched');
       man.emit('search', { profile: { gender: 'm' }, account });
       await anyone.catch(() => undefined);

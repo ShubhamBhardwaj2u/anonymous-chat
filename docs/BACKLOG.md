@@ -100,7 +100,8 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
   - Still to do (P2b): safe mode on by default for women (first messages can't be sexual; her reports reviewed first).
   - Known limit: self-declared gender can be faked to get "women only" matches; the P6 trust score addresses this.
 - P2c. ✅ Plus + Google sign-in.
-  - "I'd like to meet" needs Plus, except for women (it stays free for them). Free for everyone signed in during the beta (`PLUS_FREE_WITH_ACCOUNT`).
+  - Only "Meet women" needs Plus, and it stays free for women. "Meet men" is free for everyone (men are not the scarce side).
+  - The Plus dialog shows plans: 1 day ₹29, 1 week ₹79, 1 month ₹199. These are placeholder prices until payments (#51), and the plan choice isn't used yet. Free for everyone signed in during the beta (`PLUS_FREE_WITH_ACCOUNT`).
   - The account stores no name, email or photo: only an HMAC of the Google id, its creation date and plusUntil. It can be deleted from the dialog.
   - Google's script loads only when the Plus dialog opens. `AUTH_DEV_LOGIN=true` gives a dev sign-in for local tests (refused in production).
   - We do **not** ask Google for gender or birthday. It would need sensitive scopes, Google app verification and a scary consent screen, and those values are self-entered anyway, so they verify nothing.

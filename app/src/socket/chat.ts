@@ -233,12 +233,12 @@ export class ChatService {
       fairCap: this.cfg.FAIR_STREAK_CAP,
     };
     const profile = parseProfile((payload as { profile?: unknown } | undefined)?.profile);
-    // "I'd like to meet" is a Plus feature, free for women (safety; they are the scarce side).
-    if (this.cfg.PREFERENCE_NEEDS_PLUS && profile.want && profile.gender !== 'f') {
+    // "Meet women" is a Plus feature (women are the scarce side), free for women themselves. "Meet men" is free.
+    if (this.cfg.PREFERENCE_NEEDS_PLUS && profile.want === 'f' && profile.gender !== 'f') {
       const id = readAccount((payload as { account?: unknown } | undefined)?.account, this.cfg.SESSION_SECRET);
       if (!hasPlus(id ? await this.store.getAccount(id) : null, this.cfg)) {
         metrics.rejected.inc({ reason: 'plus_required' });
-        return void socket.emit('search_rejected', { code: 'plus', message: 'Choosing who you meet is a Plus feature. Sign in to unlock it.' });
+        return void socket.emit('search_rejected', { code: 'plus', message: 'Meeting women first is a Plus feature.' });
       }
     }
     const saveIntro = () => Promise.all([this.store.setNote(socket.id, note.note), this.store.setProfile(socket.id, profile)]);

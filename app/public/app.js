@@ -639,7 +639,9 @@ els.theme.addEventListener('click', () => {
 // ---------------------------------------------------------------- about you
 
 const regionNames = (() => { try { return new Intl.DisplayNames([navigator.language || 'en'], { type: 'region' }); } catch { return null; } })();
-const flag = (cc) => String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0)));
+// Windows has no flag emoji (it shows the letters "IN"), so flags are left out there.
+const hasFlags = !/Windows/.test(navigator.userAgent);
+const flag = (cc) => (hasFlags ? String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0))) : '');
 const countryName = (cc) => { try { return regionNames?.of(cc) || cc; } catch { return cc; } };
 
 function searchingText() {
@@ -684,7 +686,7 @@ function fillCountries() {
   // The country the browser suggests goes first, but nothing is chosen for the user.
   const guess = (navigator.language || '').split('-')[1]?.toUpperCase();
   const top = codes.find(([cc]) => cc === guess);
-  const opt = ([cc, name]) => new Option(`${flag(cc)} ${name}`, cc);
+  const opt = ([cc, name]) => new Option(`${flag(cc)} ${name}`.trim(), cc);
   if (top) els.country.add(opt(top));
   for (const c of codes) if (c !== top) els.country.add(opt(c));
 }
@@ -707,9 +709,19 @@ if (els.genderSeg && els.country && els.wantSeg) {
     store.set('profile', profile);
   };
   syncWant();
-  els.genderSeg.addEventListener('change', (e) => { profile = { ...profile, gender: e.target.value }; document.dispatchEvent(new Event('plus-changed')); });
+  const setGender = (g) => {
+    profile = { ...profile, gender: g };
+    els.genderSeg.querySelector(`input[value="${g}"]`).checked = true;
+    document.dispatchEvent(new Event('plus-changed'));
+  };
+  els.genderSeg.addEventListener('click', (e) => {
+    const input = e.target.closest('label')?.querySelector('input');
+    if (!input) return;
+    e.preventDefault(); // tap the chosen one again to clear it
+    setGender(profile.gender === input.value ? '' : input.value);
+  });
   els.wantSeg.addEventListener('change', (e) => {
-    if (e.target.value && plusLocked()) {
+    if (e.target.value === 'f' && plusLocked()) {
       // Locked: explain Plus instead of silently choosing.
       els.wantSeg.querySelector('input[value=""]').checked = true;
       openPlus();
@@ -718,15 +730,18 @@ if (els.genderSeg && els.country && els.wantSeg) {
     profile = { ...profile, want: e.target.value };
     syncWant();
   });
+  document.querySelector('.plus-go').addEventListener('click', () => {
+    if (plusLocked()) return;
+    profile = { ...profile, want: 'f' };
+    els.wantSeg.querySelector('input[value="f"]').checked = true;
+    syncWant();
+  });
   document.addEventListener('plus-changed', () => {
-    if (profile.want && plusLocked()) {
+    if (profile.want === 'f' && plusLocked()) {
       profile = { ...profile, want: '' };
       els.wantSeg.querySelector('input[value=""]').checked = true;
     }
-    for (const l of els.wantSeg.querySelectorAll('input:not([value=""]) + span')) {
-      l.querySelector('.lock')?.remove();
-      if (plusLocked()) l.append(Object.assign(document.createElement('span'), { className: 'lock', textContent: '🔒' }));
-    }
+    $('plusTag').classList.toggle('hidden', !plusLocked());
     syncWant();
   });
   els.onlyCheck.addEventListener('change', () => { profile = { ...profile, only: els.onlyCheck.checked }; syncWant(); });
@@ -738,6 +753,7 @@ if (els.genderSeg && els.country && els.wantSeg) {
 
 /** { token, plus } or null */
 let account = store.get('account', null);
+/** Only "meet women" is Plus, and it is free for women. */
 const plusLocked = () => Boolean(config.preferenceNeedsPlus) && profile.gender !== 'f' && !account?.plus;
 
 function setAccount(a) {
@@ -751,7 +767,7 @@ function renderPlus() {
   const signedIn = Boolean(account);
   $('plusSignedOut').classList.toggle('hidden', signedIn);
   $('plusSignedIn').classList.toggle('hidden', !signedIn);
-  $('plusStatus').textContent = account?.plus ? '✅ You have Plus. Pick Women or Men on the home screen.' : 'Signed in. Plus is not active on this account.';
+  $('plusStatus').textContent = account?.plus ? '✅ Plus is on. Choose “Women” under Meet.' : 'Signed in. Plus is not active on this account yet.';
   els.plusBtn.textContent = account?.plus ? '⭐ Plus ✓' : '⭐ Plus';
 }
 
@@ -822,6 +838,7 @@ $('devLoginBtn').addEventListener('click', () => {
 });
 $('signOutBtn').addEventListener('click', () => {
   setAccount(null);
+  els.plusModal.close();
   if (window.google?.accounts?.id) google.accounts.id.disableAutoSelect();
   toast('Signed out');
 });

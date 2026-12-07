@@ -37,33 +37,34 @@
           <div id="tagList" class="tags"></div>
           <input id="interestInput" type="text" maxlength="24" placeholder="music, gaming, movies…" autocomplete="off" enterkeyhint="done">
         </div>
-        <fieldset class="about">
-          <legend class="label">About you <span class="muted">(optional – shown to the stranger)</span></legend>
-          <div class="seg" id="genderSeg" role="radiogroup" aria-label="Gender">
+        <div class="prefs">
+          <span class="pref-label" id="genderLbl">I am</span>
+          <div class="seg" id="genderSeg" role="radiogroup" aria-labelledby="genderLbl">
             <label><input type="radio" name="gender" value="f"><span>👩 Woman</span></label>
             <label><input type="radio" name="gender" value="m"><span>👨 Man</span></label>
             <label><input type="radio" name="gender" value="x"><span>🧑 Other</span></label>
-            <label><input type="radio" name="gender" value=""><span>Prefer not to say</span></label>
+            <input type="radio" name="gender" value="" hidden aria-hidden="true">
           </div>
-          <select id="countrySelect" class="country" aria-label="Country"><option value="">🌐 Country: prefer not to say</option></select>
-        </fieldset>
-        <fieldset class="about">
-          <legend class="label">I'd like to meet</legend>
-          <div class="seg" id="wantSeg" role="radiogroup" aria-label="I'd like to meet">
-            <label><input type="radio" name="want" value=""><span>Anyone</span></label>
-            <label><input type="radio" name="want" value="f"><span>Women</span></label>
-            <label><input type="radio" name="want" value="m"><span>Men</span></label>
+          <span class="pref-label" id="wantLbl">Meet</span>
+          <div>
+            <div class="seg" id="wantSeg" role="radiogroup" aria-labelledby="wantLbl">
+              <label><input type="radio" name="want" value=""><span>Anyone</span></label>
+              <label><input type="radio" name="want" value="f"><span>Women<i class="plus-tag hidden" id="plusTag">PLUS</i></span></label>
+              <label><input type="radio" name="want" value="m"><span>Men</span></label>
+            </div>
+            <p id="wantHint" class="tiny muted want-hint hidden">Your choice first, then anyone after a few seconds.</p>
+            <label id="onlyRow" class="only-row hidden"><input type="checkbox" id="onlyCheck"> <span>Only this choice <span class="muted">(you may wait longer)</span></span></label>
           </div>
-          <p id="wantHint" class="tiny muted want-hint">We look for your choice first, then anyone after a few seconds.</p>
-          <label id="onlyRow" class="only-row hidden"><input type="checkbox" id="onlyCheck"> <span>Only this choice, never anyone else <span class="muted">(you may wait longer)</span></span></label>
-        </fieldset>
-        <label for="noteInput" class="label note-label">Your note <span class="muted">(optional – the stranger sees it when the chat starts)</span></label>
-        <div class="note-box">
-          <input id="noteInput" type="text" maxlength="40" placeholder="e.g. Here to talk cricket 🏏" autocomplete="off" enterkeyhint="go">
-          <span id="noteCount" class="note-count muted">0/40</span>
+          <label class="pref-label" for="countrySelect">From</label>
+          <select id="countrySelect" class="country"><option value="">Prefer not to say</option></select>
+          <label class="pref-label" for="noteInput">Note</label>
+          <div class="note-box">
+            <input id="noteInput" type="text" maxlength="40" placeholder="A line about you, e.g. here for cricket 🏏" autocomplete="off" enterkeyhint="go">
+            <span id="noteCount" class="note-count muted">0/40</span>
+          </div>
         </div>
         <p id="noteError" class="error hidden" role="alert"></p>
-        <p class="tiny muted note-rules">No ages under 18, usernames, phone numbers or links. Notes break the rules → reported like messages.</p>
+        <p class="tiny muted note-rules">All optional. Strangers see only these choices and your note, never who you are. No ages under 18, usernames, numbers or links in notes.</p>
         <button id="startBtn" class="btn btn-primary btn-lg">Start chatting</button>
         <p class="tiny muted">By starting, you confirm you are 18+ and agree to the <a href="/terms">Terms</a> and <a href="/guidelines">Community Guidelines</a>.</p>
       </div>
@@ -150,31 +151,47 @@
   </dialog>
 
   <dialog id="plusModal" class="modal plus-modal" aria-labelledby="plusTitle">
-    <h2 id="plusTitle">⭐ Plus: choose who you meet</h2>
-    <p class="muted plus-lead">Meet <b>women</b> or <b>men</b> first. Free for women, always.</p>
-    <div class="privacy-box">
-      <b>🔒 Your privacy stays the same</b>
-      <ul>
-        <li>Strangers <b>never</b> see your name, email or photo. Chats stay anonymous.</li>
-        <li>We don't keep your name or email, only a random account number.</li>
-        <li>Messages are never saved, signed in or not.</li>
-        <li>Delete your account anytime, in one tap.</li>
-      </ul>
+    <button type="button" class="modal-x" data-close aria-label="Close">✕</button>
+    <div class="plus-hero">
+      <span class="plus-badge">PLUS</span>
+      <h2 id="plusTitle">Meet women first</h2>
+      <p class="muted">Free for women, always.</p>
     </div>
+
     <div id="plusSignedOut">
-      <p id="plusBeta" class="tiny plus-beta hidden">🎉 Free during the beta: sign in and Plus is yours.</p>
+      <div class="plans" role="radiogroup" aria-label="Plans" id="plans">
+        <label class="plan"><input type="radio" name="plan" value="day"><span class="plan-name">1 day</span><b class="plan-price">₹29</b><span class="plan-sub">try it</span></label>
+        <label class="plan"><input type="radio" name="plan" value="week" checked><span class="plan-tag">Popular</span><span class="plan-name">1 week</span><b class="plan-price">₹79</b><span class="plan-sub">₹11/day</span></label>
+        <label class="plan"><input type="radio" name="plan" value="month"><span class="plan-name">1 month</span><b class="plan-price">₹199</b><span class="plan-sub">₹7/day</span></label>
+      </div>
+      <ul class="perks">
+        <li>✓ Women first, then anyone</li>
+        <li>✓ Still anonymous: strangers never know</li>
+        <li class="soon">✓ Add friends and chat again <i>soon</i></li>
+      </ul>
+      <div id="plusBeta" class="beta-banner hidden">🎉 <b>Free during the beta.</b> Sign in, no payment.</div>
       <div id="googleBtn" class="google-btn"></div>
       <button type="button" id="devLoginBtn" class="btn hidden">🧪 Dev sign-in (local testing only)</button>
       <p id="plusError" class="error hidden" role="alert"></p>
+      <details class="privacy">
+        <summary>🔒 Private by design</summary>
+        <ul>
+          <li>Strangers never see your name, email or photo.</li>
+          <li>We keep only a random account number, not your name or email.</li>
+          <li>Messages are never saved. Delete your account anytime.</li>
+        </ul>
+      </details>
     </div>
+
     <div id="plusSignedIn" class="hidden">
       <p class="plus-status" id="plusStatus"></p>
-      <div class="modal-actions plus-account">
-        <button type="button" class="btn" id="signOutBtn">Sign out</button>
-        <button type="button" class="btn btn-danger-text" id="deleteAcctBtn">Delete account</button>
+      <button type="button" class="btn btn-primary plus-go" data-close>Start meeting</button>
+      <div class="plus-account">
+        <button type="button" class="link-btn" id="signOutBtn">Sign out</button>
+        <span class="muted">·</span>
+        <button type="button" class="link-btn danger" id="deleteAcctBtn">Delete account</button>
       </div>
     </div>
-    <div class="modal-actions"><button type="button" class="btn" data-close>Close</button></div>
   </dialog>
 
   <dialog id="feedbackModal" class="modal">

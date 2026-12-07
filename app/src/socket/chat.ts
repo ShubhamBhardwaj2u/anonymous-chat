@@ -5,6 +5,7 @@ import type { Config } from '../config.js';
 import { ContentFilter, normaliseTags } from '../core/filter.js';
 import { clientIp, hashIp } from '../core/ip.js';
 import { metrics } from '../core/metrics.js';
+import { checkNote } from '../core/note.js';
 import { readPass } from '../core/pass.js';
 import {
   REPORT_REASONS,
@@ -197,6 +198,11 @@ export class ChatService {
     const data = socket.data as SocketData;
     const ban = await this.store.activeBan(data.dev, data.ip);
     if (ban) return this.notifyBanned(socket.id, ban);
+    const note = checkNote((payload as { note?: unknown } | undefined)?.note, this.filter);
+    if (!note.ok) {
+      metrics.rejected.inc({ reason: `note_${note.code}` });
+      return void socket.emit('search_rejected', { code: 'note', reason: note.code, message: note.message });
+    }
     const okDevice = await this.store.hit('search:d', data.dev, this.cfg.SEARCHES_PER_MINUTE_PER_DEVICE, 60);
     const okIp = await this.store.hit('search:i', data.ip, this.cfg.SEARCHES_PER_MINUTE_PER_IP, 60);
     if (!okDevice || !okIp) {
@@ -213,10 +219,12 @@ export class ChatService {
       allowRandom: tags.length === 0 || this.cfg.INTEREST_FALLBACK_SECONDS === 0,
       allowSameDevice: this.cfg.ALLOW_SAME_DEVICE_MATCH,
     };
+    await this.store.setNote(socket.id, note.note);
     let res = await this.store.search(socket.id, opts);
     if (res.kind === 'missing') {
       // The Redis session expired (or Redis was restored): rebuild it and retry once.
       await this.store.createSession(socket.id, data.ip, data.dev);
+      await this.store.setNote(socket.id, note.note);
       res = await this.store.search(socket.id, opts);
     }
     if (res.kind === 'invalid' || res.kind === 'missing') {
@@ -251,9 +259,12 @@ export class ChatService {
     metrics.matches.inc({ kind: common.length ? 'interest' : 'random' });
     void this.store.stat('matches');
     // The partner may be connected to a different instance: the Redis adapter routes it.
-    const payload = { interests: common, at: Date.now() };
-    this.io.to(sid).emit('matched', payload);
-    this.io.to(partner).emit('matched', payload);
+    // Each side sees the other's note. `sid` ran the search, so it is side A of the chat.
+    const [noteA, noteB, sess] = await Promise.all([this.store.getNote(sid), this.store.getNote(partner), this.store.getSession(sid)]);
+    if (sess?.chat) await this.store.setChatNotes(sess.chat, noteA, noteB);
+    const at = Date.now();
+    this.io.to(sid).emit('matched', { interests: common, at, note: noteB });
+    this.io.to(partner).emit('matched', { interests: common, at, note: noteA });
     this.log.debug({ interest: common.length > 0 }, 'matched');
   }
 
@@ -364,6 +375,7 @@ export class ChatService {
       reporterSid: socket.id,
       reportedIp: iAmA ? chat.ipB : chat.ipA,
       reportedDevice: iAmA ? chat.devB : chat.devA,
+      reportedNote: iAmA ? chat.noteB : chat.noteA,
       chatId,
       reason,
       details,
@@ -386,6 +398,7 @@ export class ChatService {
       reporterSid: iAmA ? chat.b : chat.a,
       reportedIp: data.ip,
       reportedDevice: data.dev,
+      reportedNote: iAmA ? chat.noteA : chat.noteB,
       chatId,
       reason: severe ? 'illegal' : 'spam',
       details: `Automatic: matched /${term}/ in message: ${raw.slice(0, 300)}`,
@@ -399,6 +412,7 @@ export class ChatService {
     reporterSid: string;
     reportedIp: string;
     reportedDevice: string;
+    reportedNote: string;
     chatId: string;
     reason: ReportReason;
     details: string;
@@ -432,6 +446,7 @@ export class ChatService {
         reportedIp: r.reportedIp,
         reporterDevice: r.reporterDevice,
         reportedDevice: r.reportedDevice,
+        ...(r.reportedNote ? { reportedNote: r.reportedNote } : {}),
         chatId: r.chatId,
         distinctReporters24h: distinct,
         autoAction,

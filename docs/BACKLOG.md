@@ -83,5 +83,6 @@ Collected while building and testing v2. Fix in the next round.
 60. ✅ Accepting an appeal keeps the 24h pair block; report history (reason/date/outcome, no messages) kept 180 days per device (REPORT_HISTORY_DAYS).
 61. Hourly stats so the dashboard can compare "today so far" with "yesterday at this time".
 62. ✅ Appeals no longer share the 3/day feedback limit (own limit, one per ban); feedback/appeal errors shown inside the dialog; Send disabled while sending.
+63. ✅ Stranger note: optional 80-char line shown to the partner when the chat starts ("Looking for female 24, into music" is fine). Refused: ages under 18, usernames/phone numbers/other apps, links, blocked words. Kept in the report as evidence.
 57. Ban screen could show the user a short reference code to quote in support emails (appeals no longer need it).
 55. AI moderation of every message (automated, no human reading) to make the paid tier safe. When the AI confirms a "sexual" report from the transcript, ban immediately (decided: no instant ban on a single user report before then; re-check whether "sexual" reports should weigh double once there is data).

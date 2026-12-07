@@ -69,6 +69,8 @@ export interface Report {
   transcript: TranscriptLine[];
   resolvedAt?: number;
   resolution?: string;
+  /** The note the reported user showed strangers in that chat (their "about me" line). */
+  reportedNote?: string;
   /** Appeals filed by the reported user against the ban this report caused. */
   appealIds?: string[];
 }
@@ -132,6 +134,22 @@ export class Store {
     };
   }
 
+  /** The note this socket shows to the next stranger ('' = none). */
+  async setNote(sid: string, note: string): Promise<void> {
+    const key = this.k('sess', sid);
+    if (note) await this.redis.hset(key, 'note', note);
+    else await this.redis.hdel(key, 'note');
+  }
+
+  async getNote(sid: string): Promise<string> {
+    return (await this.redis.hget(this.k('sess', sid), 'note')) ?? '';
+  }
+
+  /** Keeps both notes with the chat, so a report shows what the reported user wrote about themselves. */
+  async setChatNotes(chatId: string, noteA: string, noteB: string): Promise<void> {
+    await this.redis.hset(this.k('chat', chatId), 'noteA', noteA, 'noteB', noteB);
+  }
+
   async deleteSession(sid: string): Promise<void> {
     await this.redis.del(this.k('sess', sid));
   }
@@ -192,6 +210,8 @@ export class Store {
     ipB: string;
     devA: string;
     devB: string;
+    noteA: string;
+    noteB: string;
     last: number;
   } | null> {
     const h = await this.redis.hgetall(this.k('chat', chatId));
@@ -203,6 +223,8 @@ export class Store {
       ipB: h.ipB ?? '',
       devA: h.devA ?? '',
       devB: h.devB ?? '',
+      noteA: h.noteA ?? '',
+      noteB: h.noteB ?? '',
       last: Number(h.last ?? h.start ?? 0),
     };
   }

@@ -124,6 +124,7 @@ function reportView(r, actions = null) {
       : null,
     section('What happened',
       r.details ? el('p', { className: 'quote', textContent: `Reporter wrote: “${r.details}”` }) : null,
+      r.reportedNote ? el('p', { className: 'quote', textContent: `Reported user's note to strangers: “${r.reportedNote}”` }) : null,
       transcriptView(r)),
     section('What the system did',
       el('p', { className: 'muted', textContent: `${r.autoAction}${r.pairBlocked ? ' · these two are not matched again for 24h' : ''}` })),

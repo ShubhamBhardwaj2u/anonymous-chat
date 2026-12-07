@@ -36,8 +36,8 @@ npm install
 ADMIN_TOKEN=dev-admin-token npm run dev
 # open http://localhost:3000 in a normal AND a private window (two tabs of one window are the same
 # "device" and are never matched with each other) · admin: http://localhost:3000/admin
-npm test          # 41 API/socket tests against a real Redis (spawns one automatically)
-npm run test:e2e  # real-browser tests (Chromium): chat, report, ban, appeal, admin.
+npm test          # 47 API/socket tests against a real Redis (spawns one automatically)
+npm run test:e2e  # real-browser tests (Chromium): chat, report, ban, appeal, stranger note, admin.
                   # Needs Playwright once: npm i -D playwright && npx playwright install chromium
 ```
 Windows (PowerShell):

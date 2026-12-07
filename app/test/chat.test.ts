@@ -195,6 +195,37 @@ describe('matching and messaging', () => {
     expect(await rejected).toMatchObject({ code: 'slow_down' });
   });
 
+  it('shows each stranger the other one\'s note, and keeps it in a report', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const b = await client(port);
+    const ma = once(a, 'matched');
+    const mb = once(b, 'matched');
+    a.emit('search', { note: '  Here to talk   cricket ' });
+    await once(a, 'searching');
+    b.emit('search', { note: 'Looking for female 24' });
+    expect((await ma).note).toBe('Looking for female 24');
+    expect((await mb).note).toBe('Here to talk cricket');
+    await emitAck(a, 'report', { reason: 'harassment' });
+    const [report] = await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json();
+    expect(report.reportedNote).toBe('Looking for female 24');
+  });
+
+  it('refuses a note with an under-18 age or contact details, before searching', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const r1 = once(a, 'search_rejected');
+    a.emit('search', { note: 'girl 16 here' });
+    expect(await r1).toMatchObject({ code: 'note', reason: 'minor' });
+    const r2 = once(a, 'search_rejected');
+    a.emit('search', { note: 'add me on insta' });
+    expect(await r2).toMatchObject({ code: 'note', reason: 'contact' });
+    // without a note the same user searches normally
+    const ok = once(a, 'searching');
+    a.emit('search', {});
+    await ok;
+  });
+
   it('prefers people with shared interests', async () => {
     const { port } = await boot();
     const music1 = await client(port);

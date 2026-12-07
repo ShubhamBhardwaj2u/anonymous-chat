@@ -6,6 +6,7 @@ const els = {
   home: $('home'), chat: $('chat'), banned: $('banned'),
   online: $('onlineCount'), status: $('statusText'), messages: $('messages'), typing: $('typing'),
   input: $('input'), send: $('sendBtn'), skip: $('skipBtn'), report: $('reportBtn'), composer: $('composer'),
+  note: $('noteInput'), noteCount: $('noteCount'), noteError: $('noteError'),
   tagList: $('tagList'), tagBox: $('tagBox'), interest: $('interestInput'), start: $('startBtn'),
   ageModal: $('ageModal'), ageForm: $('ageForm'), ageCheck: $('ageCheck'), ageError: $('ageError'),
   reportModal: $('reportModal'), reportForm: $('reportForm'), reportDetails: $('reportDetails'),
@@ -36,6 +37,7 @@ let pass = null; // { token, exp }
 /** 'idle' | 'searching' | 'chatting' | 'ended' */
 let phase = 'idle';
 let interests = store.get('interests', []);
+let note = store.get('note', '');
 let soundOn = store.get('sound', true);
 let skipConfirm = false;
 let skipTimer = null;
@@ -322,7 +324,7 @@ function connect() {
 
   socket.on('searching', () => setPhase('searching'));
 
-  socket.on('matched', ({ interests: common = [] }) => {
+  socket.on('matched', ({ interests: common = [], note: theirNote = '' }) => {
     els.messages.replaceChildren();
     canReportPrevious = false;
     autoNext = false;
@@ -330,6 +332,12 @@ function connect() {
     const parts = ['You\'re now chatting with a random stranger. Say hi!'];
     sys(parts, { strong: true });
     if (common.length) sys(['You both like: ', ...common.map(chip)]);
+    if (theirNote) {
+      const n = document.createElement('span');
+      n.className = 'their-note';
+      n.textContent = `“${theirNote}”`;
+      sys(['📝 Stranger\'s note:', n]);
+    }
     sys('Stay safe: don\'t share personal info. Press Esc to skip.');
     beep(880);
     if (document.hidden) setUnread(unread + 1);
@@ -372,7 +380,13 @@ function connect() {
   socket.on('idle', () => { if (phase === 'searching') setPhase('ended'); });
 
   // The server refused to start a search (e.g. skipping too fast): never leave the spinner running.
-  socket.on('search_rejected', ({ message }) => {
+  socket.on('search_rejected', ({ code, message }) => {
+    if (code === 'note') {
+      // Fix the note on the home screen, where it is typed.
+      goHome();
+      showNoteError(message);
+      return;
+    }
     setPhase('ended');
     sys(message || 'Could not start a search.', { actions: [{ label: 'Try again', cls: 'btn btn-primary', onClick: () => search() }] });
   });
@@ -412,7 +426,7 @@ function search() {
       actions: [{ label: '⚑ Report them', cls: 'btn', onClick: (e) => { e.target.closest('.sys')?.remove(); openReport('previous'); } }],
     });
   }
-  socket.emit('search', { interests });
+  socket.emit('search', { interests, note });
 }
 
 function goHome() {
@@ -492,6 +506,21 @@ function openReport(target) {
 }
 
 // ------------------------------------------------------------------- wiring
+function showNoteError(message) {
+  els.noteError.textContent = message;
+  els.noteError.classList.toggle('hidden', !message);
+  if (message) els.note.focus();
+}
+els.note.value = note;
+els.noteCount.textContent = `${note.length}/80`;
+els.note.addEventListener('input', () => {
+  note = els.note.value;
+  store.set('note', note);
+  els.noteCount.textContent = `${note.length}/80`;
+  showNoteError('');
+});
+els.note.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); startChat(); } });
+
 els.start.addEventListener('click', startChat);
 els.skip.addEventListener('click', skipAction);
 els.report.addEventListener('click', () => openReport('current'));

@@ -176,6 +176,26 @@ describe.skipIf(!pw)('in a real browser', () => {
     expect(await p.locator('#feedbackModal[open]').count()).toBe(1);
   });
 
+  it('a note is shown to the stranger; a forbidden note is explained on the home screen', async () => {
+    await start();
+    const a = await stranger();
+    const b = await stranger();
+    await a.fill('#noteInput', 'Here to talk cricket');
+    await startChat(a);
+    await startChat(b);
+    await b.waitForSelector('#input:not([disabled])');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('Here to talk cricket');
+
+    const c = await stranger();
+    await c.fill('#noteInput', 'i am 15');
+    await startChat(c);
+    await expect.poll(() => c.locator('#noteError').innerText()).toContain('18+');
+    expect(await c.locator('#home:not(.hidden)').count()).toBe(1);
+    // the note is remembered for next time
+    await c.reload();
+    expect(await c.inputValue('#noteInput')).toBe('i am 15');
+  });
+
   it('every admin tab loads without errors', async () => {
     await start();
     const mod = await admin();

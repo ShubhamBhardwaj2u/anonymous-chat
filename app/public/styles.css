@@ -177,3 +177,13 @@ body.in-chat .footer { display: none; }
 .doc li { margin: 6px 0; }
 .doc table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .doc th, .doc td { border: 1px solid var(--border); padding: 8px; text-align: left; vertical-align: top; }
+
+/* stranger note */
+.note-label { margin-top: 14px; }
+.note-box { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); padding: 6px 10px; }
+.note-box:focus-within { border-color: var(--accent); }
+.note-box input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; padding: 4px; }
+.note-count { font-size: 12px; font-variant-numeric: tabular-nums; }
+.note-rules { margin: 6px 0 0; }
+#noteError { margin: 6px 0 0; }
+.sys .their-note { display: block; margin-top: 2px; font-style: italic; color: var(--text); overflow-wrap: anywhere; }

@@ -30,7 +30,7 @@ Collected while building and testing v2. Fix in the next round.
 17. Grafana falls back to the password `change-me` if none is set. Refuse to start without a real one.
 18. Deploys cause about 5 seconds of downtime (no rolling deploy).
 19. If a whole server dies mid-chat, partners on other servers aren't told. This only matters with multiple servers.
-20. One test failed once and never again in 10+ reruns. Watch for flakiness in CI.
+20. ✅ Flaky test found and fixed: two users queued in the same millisecond had a random order (test now cancels one first).
 21. ✅ Browser end-to-end tests (`npm run test:e2e`, 5 journeys) run in CI with Playwright.
 
 ## Launch blockers (not code)

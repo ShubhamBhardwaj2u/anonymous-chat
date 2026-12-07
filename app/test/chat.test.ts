@@ -710,7 +710,10 @@ describe('appeals', () => {
     b.emit('search', {});
     await once(b, 'searching');
     await noEvent(a, 'matched');
-    // ...and a later report against the same device shows this one, with its outcome
+    // ...and a later report against the same device shows this one, with its outcome.
+    // (b stops searching first: a and b can share a queue timestamp, so c could otherwise get b.)
+    b.emit('cancel');
+    await once(b, 'idle').catch(() => undefined);
     const c = await client(port);
     const m = once(a, 'matched');
     c.emit('search', {});

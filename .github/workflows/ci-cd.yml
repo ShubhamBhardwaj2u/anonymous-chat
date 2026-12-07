@@ -26,7 +26,7 @@ jobs:
       run:
         working-directory: app
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -43,7 +43,7 @@ jobs:
     name: Validate infrastructure
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: hashicorp/setup-terraform@v3
       - run: terraform fmt -check -recursive infra/terraform
       - name: terraform validate
@@ -71,7 +71,7 @@ jobs:
     outputs:
       image: ${{ steps.vars.outputs.image }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - id: vars
         run: |
           repo="ghcr.io/${GITHUB_REPOSITORY,,}"
@@ -116,7 +116,7 @@ jobs:
       group: deploy-production
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: SSH setup
         run: |
           install -m 700 -d ~/.ssh

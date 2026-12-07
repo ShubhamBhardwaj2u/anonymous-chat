@@ -1,36 +1,73 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 /**
  * A "pass" is a small signed token issued by POST /api/session after the user
  * confirms they are 18+ and (optionally) passes the Turnstile bot check.
  * The socket handshake requires it, so the age gate and bot check cannot be
  * skipped by talking to the WebSocket directly. It is bound to the IP hash so
- * it cannot be shared by a bot farm.
+ * it cannot be shared by a bot farm, and carries the device id.
+ *
+ * A "device token" is a long-lived signed random id kept in the browser's
+ * localStorage. It identifies one browser without identifying a person, so
+ * bans and rate limits can target one device instead of a whole shared IP
+ * (mobile carriers put thousands of users behind one IPv4 address).
+ * It can be thrown away by clearing site data, which is why the IP still
+ * matters for severe cases.
  */
 export interface PassPayload {
   ip: string;
+  dev: string;
   exp: number;
+}
+
+function sign(kind: string, body: string, secret: string): Buffer {
+  return createHmac('sha256', secret).update(`${kind}.${body}`).digest();
+}
+
+function verify(kind: string, token: unknown, secret: string, maxLen: number): string | null {
+  if (typeof token !== 'string' || token.length > maxLen) return null;
+  const dot = token.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const body = token.slice(0, dot);
+  const given = Buffer.from(token.slice(dot + 1), 'base64url');
+  const expected = sign(kind, body, secret);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
+  return body;
 }
 
 export function signPass(payload: PassPayload, secret: string): string {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = createHmac('sha256', secret).update(`pass.${body}`).digest('base64url');
-  return `${body}.${sig}`;
+  return `${body}.${sign('pass', body, secret).toString('base64url')}`;
 }
 
-export function verifyPass(token: unknown, secret: string, ip: string): boolean {
-  if (typeof token !== 'string' || token.length > 512) return false;
-  const [body, sig] = token.split('.');
-  if (!body || !sig) return false;
-  const expected = createHmac('sha256', secret).update(`pass.${body}`).digest();
-  const given = Buffer.from(sig, 'base64url');
-  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return false;
+/** Returns the payload if the pass is authentic, unexpired and used from the IP it was issued to. */
+export function readPass(token: unknown, secret: string, ip: string): PassPayload | null {
+  const body = verify('pass', token, secret, 1024);
+  if (!body) return null;
   try {
     const p = JSON.parse(Buffer.from(body, 'base64url').toString()) as PassPayload;
-    return p.ip === ip && typeof p.exp === 'number' && p.exp > Date.now();
+    if (p.ip !== ip || typeof p.exp !== 'number' || p.exp <= Date.now() || !isDeviceId(p.dev)) return null;
+    return p;
   } catch {
-    return false;
+    return null;
   }
+}
+
+const DEVICE_RE = /^[a-f0-9]{32}$/;
+const isDeviceId = (v: unknown): v is string => typeof v === 'string' && DEVICE_RE.test(v);
+
+export function newDeviceId(): string {
+  return randomBytes(16).toString('hex');
+}
+
+export function signDevice(dev: string, secret: string): string {
+  return `${dev}.${sign('dev', dev, secret).toString('base64url')}`;
+}
+
+/** Returns the device id from a device token, or null if it is missing or forged. */
+export function readDevice(token: unknown, secret: string): string | null {
+  const dev = verify('dev', token, secret, 128);
+  return dev && isDeviceId(dev) ? dev : null;
 }
 
 export function safeEqual(a: string, b: string): boolean {

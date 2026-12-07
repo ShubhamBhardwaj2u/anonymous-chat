@@ -4,9 +4,11 @@ import {
   boot,
   client,
   closeClients,
+  deviceId,
   emitAck,
   flush,
   getPass,
+  getSession,
   nextIp,
   noEvent,
   once,
@@ -35,6 +37,35 @@ describe('http', () => {
     expect(home.headers.get('content-security-policy')).toContain("default-src 'self'");
     expect((await fetch(`${base}/nope`)).status).toBe(404);
     expect(await (await fetch(`${base}/metrics`)).text()).toContain('chat_connections');
+    // ...but never to anything that came through a proxy / tunnel
+    expect((await fetch(`${base}/metrics`, { headers: { 'x-forwarded-for': '1.2.3.4' } })).status).toBe(404);
+  });
+
+  it('versions static assets so browsers never mix old and new code', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}`;
+    const home = await fetch(`${base}/`);
+    expect(home.headers.get('cache-control')).toContain('no-cache');
+    const html = await home.text();
+    const m = html.match(/src="\/app\.js\?v=([a-f0-9]{10})"/);
+    expect(m).not.toBeNull();
+    const versioned = await fetch(`${base}/app.js?v=${m![1]}`);
+    expect(versioned.status).toBe(200);
+    expect(versioned.headers.get('cache-control')).toContain('immutable');
+    const plain = await fetch(`${base}/app.js`);
+    expect(plain.headers.get('cache-control')).not.toContain('immutable');
+    expect((await fetch(`${base}/admin`)).status).toBe(200);
+  });
+
+  it('issues a device token once and keeps it', async () => {
+    const { port } = await boot();
+    const first = await getSession(port, nextIp());
+    const again = await getSession(port, nextIp(), first.device);
+    expect(again.device).toBe(first.device);
+    // a forged token is replaced with a fresh one
+    const forged = await getSession(port, nextIp(), `${'a'.repeat(32)}.bad`);
+    expect(forged.device).not.toBe(first.device);
+    expect(deviceId(forged.device)).toMatch(/^[a-f0-9]{32}$/);
   });
 
   it('requires age confirmation to get a session pass', async () => {
@@ -91,6 +122,13 @@ describe('handshake', () => {
     await client(port, ip);
     await expect(client(port, ip)).rejects.toMatchObject({ data: { code: 'too_many_connections' } });
   });
+
+  it('limits connections per device (tabs of one browser)', async () => {
+    const { port } = await boot({ MAX_CONNECTIONS_PER_DEVICE: '2' });
+    const first = await client(port);
+    await client(port, nextIp(), first.device);
+    await expect(client(port, nextIp(), first.device)).rejects.toMatchObject({ data: { code: 'too_many_connections' } });
+  });
 });
 
 describe('matching and messaging', () => {
@@ -108,16 +146,84 @@ describe('matching and messaging', () => {
     expect(await typing).toBe(true);
   });
 
-  it('never matches someone with themselves / the same IP', async () => {
+  it('never matches a browser with itself (two tabs, same device)', async () => {
     const { port } = await boot();
-    const ip = nextIp();
-    const a = await client(port, ip);
-    const b = await client(port, ip);
+    const a = await client(port);
+    const b = await client(port, a.ip, a.device);
     a.emit('search', {});
     await once(a, 'searching');
     b.emit('search', {});
     await once(b, 'searching');
     await noEvent(a, 'matched');
+  });
+
+  it('matches two different people behind the same IP (mobile CGNAT)', async () => {
+    const { port } = await boot();
+    const ip = nextIp();
+    const a = await client(port, ip);
+    const b = await client(port, ip);
+    const m = once(a, 'matched');
+    a.emit('search', {});
+    await once(a, 'searching');
+    b.emit('search', {});
+    await m;
+  });
+
+  it('does not drop a search sent the instant the socket connects', async () => {
+    const { port } = await boot();
+    const connectAndSearch = async () => {
+      const s = await client(port); // resolves on 'connect'; search goes out immediately
+      const searching = once(s, 'searching', 3000);
+      s.emit('search', {});
+      return { s, searching };
+    };
+    for (let i = 0; i < 10; i++) {
+      const { searching } = await connectAndSearch();
+      await searching;
+      closeClients();
+    }
+  });
+
+  it('answers every refused search instead of leaving the spinner running', async () => {
+    const { port } = await boot({ SEARCHES_PER_MINUTE_PER_DEVICE: '1' });
+    const a = await client(port);
+    a.emit('search', {});
+    await once(a, 'searching');
+    a.emit('leave');
+    const rejected = once(a, 'search_rejected');
+    a.emit('search', {});
+    expect(await rejected).toMatchObject({ code: 'slow_down' });
+  });
+
+  it('shows each stranger the other one\'s note, and keeps it in a report', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const b = await client(port);
+    const ma = once(a, 'matched');
+    const mb = once(b, 'matched');
+    a.emit('search', { note: '  Here to talk   cricket ' });
+    await once(a, 'searching');
+    b.emit('search', { note: 'Looking for female 24' });
+    expect((await ma).note).toBe('Looking for female 24');
+    expect((await mb).note).toBe('Here to talk cricket');
+    await emitAck(a, 'report', { reason: 'harassment' });
+    const [report] = await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json();
+    expect(report.reportedNote).toBe('Looking for female 24');
+  });
+
+  it('refuses a note with an under-18 age or contact details, before searching', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const r1 = once(a, 'search_rejected');
+    a.emit('search', { note: 'girl 16 here' });
+    expect(await r1).toMatchObject({ code: 'note', reason: 'minor' });
+    const r2 = once(a, 'search_rejected');
+    a.emit('search', { note: 'add me on insta' });
+    expect(await r2).toMatchObject({ code: 'note', reason: 'contact' });
+    // without a note the same user searches normally
+    const ok = once(a, 'searching');
+    a.emit('search', {});
+    await ok;
   });
 
   it('prefers people with shared interests', async () => {
@@ -212,7 +318,12 @@ describe('safety', () => {
 
     const reports = await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json();
     expect(reports).toHaveLength(1);
-    expect(reports[0]).toMatchObject({ reason: 'harassment', distinctReporters24h: 1, autoAction: 'pair blocked 24h' });
+    expect(reports[0]).toMatchObject({
+      reason: 'harassment',
+      distinctReporters24h: 1,
+      autoAction: 'pair blocked 24h',
+      reportedDevice: deviceId(a.device),
+    });
     expect(reports[0].transcript).toEqual([expect.objectContaining({ by: 'reported', text: 'something nasty' })]);
 
     // the same two people are never matched again
@@ -232,12 +343,14 @@ describe('safety', () => {
     expect(await emitAck(b, 'report', { reason: 'spam', target: 'previous' })).toEqual({ ok: true });
   });
 
-  it('escalates to a cooldown when several different people report the same user', async () => {
+  it('escalates to a device cooldown when several different people report the same user', async () => {
     const { port } = await boot();
     const offenderIp = nextIp();
+    let offenderDevice: string | undefined;
     let offenderBanned: Promise<unknown> | undefined;
     for (let i = 0; i < 2; i++) {
-      const offender = await client(port, offenderIp);
+      const offender = await client(port, offenderIp, offenderDevice);
+      offenderDevice = offender.device;
       const victim = await client(port);
       const m = once(offender, 'matched');
       offender.emit('search', {});
@@ -248,13 +361,34 @@ describe('safety', () => {
       expect(await emitAck(victim, 'report', { reason: 'spam' })).toEqual({ ok: true });
     }
     expect(await offenderBanned).toMatchObject({ reason: 'Reported (spam)' });
-    // new sessions are refused while the cooldown runs
-    const res = await fetch(`http://127.0.0.1:${port}/api/session`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-forwarded-for': offenderIp },
-      body: JSON.stringify({ ageConfirmed: true }),
-    });
-    expect(res.status).toBe(403);
+    // that browser gets no new session while the cooldown runs...
+    await expect(getSession(port, offenderIp, offenderDevice)).rejects.toMatchObject({ status: 403 });
+    // ...but other people on the same (shared) IP are not punished for a non-severe report
+    expect((await getSession(port, offenderIp)).pass).toBeTruthy();
+  });
+
+  it('severe reports also put a short ban on the IP', async () => {
+    const s = await boot();
+    s.filter.setBlockedTerms(['!forbiddenword']);
+    const { a } = await pair(s.port);
+    await emitAck(a, 'message', 'forbiddenword');
+    await sleep(150);
+    const bans = await (await fetch(`http://127.0.0.1:${s.port}/api/admin/bans`, { headers: ADMIN })).json();
+    expect(bans.map((b: { kind: string }) => b.kind).sort()).toEqual(['device', 'ip']);
+    await expect(getSession(s.port, a.ip)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('does not close a chat while one side is only reading', async () => {
+    const { port } = await boot({ CHAT_IDLE_TIMEOUT_SECONDS: '1', SWEEP_INTERVAL_MS: '100' });
+    const { a, b } = await pair(port);
+    const endedEarly = noEvent(b, 'ended', 1800);
+    for (let i = 0; i < 6; i++) {
+      await emitAck(a, 'message', `line ${i}`);
+      await sleep(300);
+    }
+    await endedEarly;
+    // once both go quiet, the chat is closed
+    expect(await once(b, 'ended', 3000)).toMatchObject({ reason: 'idle' });
   });
 
   it('auto-flags blocked terms and ends the chat', async () => {
@@ -266,7 +400,7 @@ describe('safety', () => {
     await ended;
     await sleep(100);
     const reports = await (await fetch(`http://127.0.0.1:${s.port}/api/admin/reports`, { headers: ADMIN })).json();
-    expect(reports[0]).toMatchObject({ source: 'filter', priority: 'high', reason: 'illegal', autoAction: 'cooldown 60m' });
+    expect(reports[0]).toMatchObject({ source: 'filter', priority: 'high', reason: 'illegal', autoAction: 'device cooldown 60m + IP 60m' });
 
     // non-severe terms are filed as spam without a cooldown
     const p2 = await pair(s.port);
@@ -285,6 +419,24 @@ describe('admin api', () => {
     const ok = await fetch(`http://127.0.0.1:${port}/api/admin/overview`, { headers: ADMIN });
     expect(ok.status).toBe(200);
     expect(await ok.json()).toMatchObject({ days: expect.any(Array) });
+  });
+
+  it('locks out an IP after too many wrong tokens', async () => {
+    const { port } = await boot();
+    const url = `http://127.0.0.1:${port}/api/admin/overview`;
+    for (let i = 0; i < 20; i++) {
+      expect((await fetch(url, { headers: { authorization: 'Bearer wrong' } })).status).toBe(401);
+    }
+    // even the right token is refused now
+    expect((await fetch(url, { headers: ADMIN })).status).toBe(429);
+  });
+
+  it('refuses a short admin token from anywhere but this machine', async () => {
+    const { port } = await boot({ ADMIN_TOKEN: 'short-token' });
+    const url = `http://127.0.0.1:${port}/api/admin/overview`;
+    const auth = { authorization: 'Bearer short-token' };
+    expect((await fetch(url, { headers: auth })).status).toBe(200);
+    expect((await fetch(url, { headers: { ...auth, 'x-forwarded-for': '1.2.3.4' } })).status).toBe(403);
   });
 
   it('is disabled entirely without ADMIN_TOKEN', async () => {
@@ -308,9 +460,186 @@ describe('admin api', () => {
     await banned;
 
     const bans = await (await fetch(`http://127.0.0.1:${port}/api/admin/bans`, { headers: ADMIN })).json();
-    expect(bans).toHaveLength(1);
-    await fetch(`http://127.0.0.1:${port}/api/admin/bans/${bans[0].ip}`, { method: 'DELETE', headers: ADMIN });
+    expect(bans).toEqual([expect.objectContaining({ kind: 'device', id: deviceId(a.device) })]);
+    await fetch(`http://127.0.0.1:${port}/api/admin/bans/device/${bans[0].id}`, { method: 'DELETE', headers: ADMIN });
     expect(await (await fetch(`http://127.0.0.1:${port}/api/admin/bans`, { headers: ADMIN })).json()).toHaveLength(0);
     expect(await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json()).toHaveLength(0);
   });
+
+  it('links bans to their report, and can unblock a pair', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}/api/admin`;
+    const { a, b } = await pair(port);
+    await emitAck(b, 'report', { reason: 'underage' });
+    const [report] = await (await fetch(`${base}/reports`, { headers: ADMIN })).json();
+    expect(report.pairBlocked).toBe(true);
+    const bans = await (await fetch(`${base}/bans`, { headers: ADMIN })).json();
+    expect(bans).toHaveLength(2);
+    for (const ban of bans) expect(ban.reportId).toBe(report.id);
+    const overview = await (await fetch(`${base}/overview`, { headers: ADMIN })).json();
+    expect(overview).toMatchObject({ activeBans: 2, openAppeals: 0 });
+
+    expect(await (await fetch(`${base}/reports/${report.id}/unblock-pair`, { method: 'POST', headers: ADMIN })).json()).toEqual({ removed: true });
+    expect((await (await fetch(`${base}/reports/${report.id}`, { headers: ADMIN })).json()).pairBlocked).toBe(false);
+    void a;
+  });
 });
+
+describe('appeals', () => {
+  const appeal = (port: number, ip: string, device: string, text = 'I did nothing wrong') =>
+    fetch(`http://127.0.0.1:${port}/api/feedback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': ip, 'x-device-token': device },
+      body: JSON.stringify({ text, kind: 'appeal' }),
+    });
+
+  it('are linked to the ban and report automatically, once per ban', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}/api/admin`;
+    const { a, b } = await pair(port);
+    await emitAck(a, 'message', 'bad words');
+    await emitAck(b, 'report', { reason: 'underage', details: 'says 15' });
+
+    const res = await appeal(port, a.ip, a.device);
+    expect(await res.json()).toEqual({ ok: true, appeal: true });
+    expect((await appeal(port, a.ip, a.device, 'again')).status).toBe(409);
+
+    const appeals = await (await fetch(`${base}/appeals`, { headers: ADMIN })).json();
+    expect(appeals).toHaveLength(1);
+    expect(appeals[0]).toMatchObject({
+      text: 'I did nothing wrong',
+      banActive: true,
+      ban: { kind: 'device', id: deviceId(a.device) },
+      report: { reason: 'underage', details: 'says 15', transcript: [expect.objectContaining({ text: 'bad words' })] },
+    });
+    // ...and the report shows the appeal
+    const [report] = await (await fetch(`${base}/reports`, { headers: ADMIN })).json();
+    expect(report.appeals).toEqual([expect.objectContaining({ text: 'I did nothing wrong' })]);
+    // not mixed into general feedback
+    expect(await (await fetch(`${base}/feedback`, { headers: ADMIN })).json()).toHaveLength(0);
+  });
+
+  it('accepting lifts the bans and closes the report, but keeps the pair block and the history', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}/api/admin`;
+    const { a, b } = await pair(port);
+    await emitAck(b, 'report', { reason: 'illegal' });
+    await appeal(port, a.ip, a.device);
+    const [ap] = await (await fetch(`${base}/appeals`, { headers: ADMIN })).json();
+    const done = await (await fetch(`${base}/appeals/${ap.id}/resolve`, { method: 'POST', headers: ADMIN, body: JSON.stringify({ action: 'accept' }) })).json();
+    expect(done.status).toBe('accepted');
+    expect(await (await fetch(`${base}/bans`, { headers: ADMIN })).json()).toHaveLength(0);
+    expect(await (await fetch(`${base}/reports`, { headers: ADMIN })).json()).toHaveLength(0);
+    expect(await (await fetch(`${base}/appeals`, { headers: ADMIN })).json()).toHaveLength(0);
+    // the reporter is still never matched with that person (24h)
+    a.emit('search', {});
+    await once(a, 'searching');
+    b.emit('search', {});
+    await once(b, 'searching');
+    await noEvent(a, 'matched');
+    // ...and a later report against the same device shows this one, with its outcome
+    const c = await client(port);
+    const m = once(a, 'matched');
+    c.emit('search', {});
+    await m;
+    await emitAck(c, 'report', { reason: 'spam' });
+    const [later] = await (await fetch(`${base}/reports`, { headers: ADMIN })).json();
+    expect(later.history).toEqual([expect.objectContaining({ reason: 'illegal', status: 'dismissed', resolution: expect.stringContaining('appeal accepted') })]);
+  });
+
+  it('rejecting keeps the ban; banning from the report closes open appeals', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}/api/admin`;
+    const { a, b } = await pair(port);
+    await emitAck(b, 'report', { reason: 'underage' });
+    await appeal(port, a.ip, a.device);
+    const [report] = await (await fetch(`${base}/reports`, { headers: ADMIN })).json();
+    await fetch(`${base}/reports/${report.id}/resolve`, { method: 'POST', headers: ADMIN, body: JSON.stringify({ action: 'ban', minutes: 60 }) });
+    expect(await (await fetch(`${base}/appeals`, { headers: ADMIN })).json()).toHaveLength(0);
+    await expect(getSession(port, a.ip, a.device)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('closing the case answers the appeal and keeps the automatic ban', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}/api/admin`;
+    const { a, b } = await pair(port);
+    await emitAck(b, 'report', { reason: 'underage' });
+    await appeal(port, a.ip, a.device);
+    const [report] = await (await fetch(`${base}/reports`, { headers: ADMIN })).json();
+    await fetch(`${base}/reports/${report.id}/resolve`, { method: 'POST', headers: ADMIN, body: JSON.stringify({ action: 'dismiss' }) });
+    expect(await (await fetch(`${base}/appeals`, { headers: ADMIN })).json()).toHaveLength(0);
+    const closed = await (await fetch(`${base}/reports/${report.id}`, { headers: ADMIN })).json();
+    expect(closed.appeals[0]).toMatchObject({ status: 'rejected' });
+    await expect(getSession(port, a.ip, a.device)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('a banned user can appeal even after using up the feedback limit', async () => {
+    const { port } = await boot({ FEEDBACK_PER_DAY_PER_DEVICE: '1' });
+    const { a, b } = await pair(port);
+    const fb = await fetch(`http://127.0.0.1:${port}/api/feedback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': a.ip, 'x-device-token': a.device },
+      body: JSON.stringify({ text: 'nice app', kind: 'idea' }),
+    });
+    expect(fb.status).toBe(200);
+    await emitAck(b, 'report', { reason: 'underage' });
+    expect(await (await appeal(port, a.ip, a.device)).json()).toEqual({ ok: true, appeal: true });
+  });
+
+  it('an appeal from someone who is not banned is plain feedback', async () => {
+    const { port } = await boot();
+    const s = await getSession(port, '7.7.7.7');
+    expect(await (await appeal(port, '7.7.7.7', s.device)).json()).toEqual({ ok: true });
+    expect(await (await fetch(`http://127.0.0.1:${port}/api/admin/feedback`, { headers: ADMIN })).json()).toHaveLength(1);
+  });
+});
+
+describe('case history', () => {
+  it('shows earlier reports against the same device', async () => {
+    const { port } = await boot();
+    const ip = nextIp();
+    let device: string | undefined;
+    for (let i = 0; i < 2; i++) {
+      const offender = await client(port, ip, device);
+      device = offender.device;
+      const victim = await client(port);
+      const m = once(offender, 'matched');
+      offender.emit('search', {});
+      await once(offender, 'searching');
+      victim.emit('search', {});
+      await m;
+      await emitAck(victim, 'report', { reason: i ? 'harassment' : 'spam' });
+      closeClients();
+    }
+    const reports = await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json();
+    const latest = reports.find((r: { reason: string }) => r.reason === 'harassment');
+    expect(latest.history).toEqual([expect.objectContaining({ reason: 'spam', status: 'open' })]);
+  });
+});
+
+describe('escalation', () => {
+  it('a dismissed report no longer counts toward a cooldown', async () => {
+    const { port } = await boot();
+    const base = `http://127.0.0.1:${port}/api/admin`;
+    const offenderIp = nextIp();
+    let device: string | undefined;
+    for (let i = 0; i < 2; i++) {
+      const offender = await client(port, offenderIp, device);
+      device = offender.device;
+      const victim = await client(port);
+      const m = once(offender, 'matched');
+      offender.emit('search', {});
+      await once(offender, 'searching');
+      victim.emit('search', {});
+      await m;
+      const banned = once(offender, 'banned', 500).then(() => true, () => false);
+      await emitAck(victim, 'report', { reason: 'spam' });
+      expect(await banned).toBe(false);
+      if (i === 0) {
+        const [r] = await (await fetch(`${base}/reports`, { headers: ADMIN })).json();
+        await fetch(`${base}/reports/${r.id}/resolve`, { method: 'POST', headers: ADMIN, body: JSON.stringify({ action: 'dismiss' }) });
+      }
+    }
+  });
+});
+

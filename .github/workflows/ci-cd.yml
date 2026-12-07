@@ -37,6 +37,13 @@ jobs:
       - run: npm test
         env:
           TEST_REDIS_URL: redis://localhost:6379
+      - name: Browser tests (Chromium)
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+        env:
+          TEST_REDIS_URL: redis://localhost:6379
+          E2E_REQUIRED: '1'
       - run: npm audit --omit=dev --audit-level=high
 
   infra:

@@ -34,11 +34,12 @@ backup, and change the DNS record. Nothing in the app knows which cloud it is on
 ## How a chat works
 
 1. **Age gate.** `POST /api/session` with `ageConfirmed: true` (+ Turnstile token if enabled) returns a
-   signed **pass** bound to the user's IP hash. The WebSocket handshake rejects anyone without one,
-   so bots can't skip the gate by talking to the socket directly.
+   signed **pass** bound to the user's IP hash and device id, plus a signed **device token** that the
+   browser keeps in localStorage and sends back next time. The WebSocket handshake rejects anyone
+   without a valid pass, so bots can't skip the gate by talking to the socket directly.
 2. **Search.** Client emits `search {interests}`. The `SEARCH` Lua script (in `app/src/core/lua.ts`)
    runs atomically inside Redis: it looks for a waiting stranger who shares an interest, isn't
-   the same IP, isn't someone this user reported, and isn't the person they just skipped. If it finds one,
+   the same device, isn't someone this user reported, and isn't the person they just skipped. If it finds one,
    both are paired in the same atomic step, so two replicas can never grab the same stranger.
    If not, the user is queued. Users with interests fall back to random matching after
    `INTEREST_FALLBACK_SECONDS`.
@@ -47,31 +48,50 @@ backup, and change the DNS record. Nothing in the app knows which cloud it is on
 4. **End.** Skip, disconnect, idle timeout, report or ban runs the `LEAVE` script, which atomically
    unpairs both sides.
 
+## Identity: device first, IP second
+
+India's mobile carriers put thousands of people behind one public IPv4 address (CGNAT). If identity
+were the IP, one ban would lock out a whole neighbourhood, and two strangers on Jio could never be
+matched. So:
+
+| | Device (browser) | IP hash |
+|---|---|---|
+| What it is | random id in localStorage, HMAC-signed with `SESSION_SECRET` | HMAC of the IP (IPv6 grouped by /64) |
+| Used for | matching (never match a browser with itself), pair blocks, report escalation, bans, tight rate limits | loose rate limits (100× the device limits), short bans for severe cases |
+| Weakness | can be thrown away by clearing site data | shared by many innocent people |
+| Ban length | anything up to permanent | capped at `IP_BAN_MAX_MINUTES` (60) |
+
+Clearing site data does get a banned user a fresh device, which is why severe reports (`underage`,
+`illegal`, blocked terms marked `!`) also put a short ban on the IP, and why Phase B adds accounts and
+trust scores for anything that is paid for.
+
 ## Safety system
 
 | Layer | Mechanism |
 |---|---|
-| Bots | Signed session pass, Turnstile (optional), max connections per IP, search rate limit |
+| Bots | Signed session pass, Turnstile (optional), max connections per device and per IP, search rate limits (refused searches get a `search_rejected` reply) |
 | Spam | Links blocked for the first 30s of a chat, repeated-message block, message burst limit, 1000-char cap, invisible-character stripping |
 | Abuse | Report button (7 reasons) → chat ends instantly, pair never re-matched, evidence transcript saved for moderators |
-| Escalation | Reports from **different** people within 24h: 1 = pair block only, 2 = 15 min, 3 = 1 h, 4 = 6 h, 5+ = 24 h + high priority. `underage`/`illegal` = at least 1 h + high priority |
+| Escalation | Reports from **different** devices within 24h: 1 = pair block only, 2 = 15 min, 3 = 1 h, 4 = 6 h, 5+ = 24 h + high priority (all device cooldowns). `underage`/`illegal` = at least 1 h + high priority, and the IP too for at most 1 h |
 | Illegal content | `BLOCKED_TERMS_FILE` regex list → message dropped, chat ended, high-priority auto-report |
-| Moderators | `/admin` panel: review reports with transcripts, ban (24h / 7d / permanent), lift bans, read appeals |
-| Privacy | Raw IPs never stored (HMAC-SHA256 hash, IPv6 grouped by /64). Messages are never logged. Transcripts auto-delete 5 min after a chat unless reported. No access logs. |
+| Moderators | `/admin` panel: review reports with transcripts, ban the device (24h / 7d / permanent, optionally the IP for up to 1 h), lift bans, read appeals and lift the ban they refer to |
+| Privacy | Raw IPs never stored (HMAC-SHA256 hash, IPv6 grouped by /64). Messages are never logged. Transcripts auto-delete 5 min after a chat unless reported. Reports (with evidence) are kept 30 days; a slim history per device (reason, date, outcome, no messages) 180 days, to spot repeat offenders. No access logs. |
 
 ## Redis key map (`ac:` prefix)
 
 | Key | Type | TTL | Purpose |
 |---|---|---|---|
-| `sess:<socketId>` | hash | 6h | state, ipHash, tags, partner, chat id |
+| `sess:<socketId>` | hash | 6h, renewed while the socket is active | state, ipHash, device, tags, partner, chat id |
 | `q:all`, `q:t:<tag>` | zset | – | waiting queues (score = enqueue time) |
-| `chat:<id>`, `tx:<id>` | hash, list | 5 min after end | pair metadata, rolling transcript (60 msgs) |
+| `chat:<id>`, `tx:<id>` | hash, list | 5 min after end | pair metadata (sockets, IP hashes, devices, last message time), rolling transcript (60 msgs) |
 | `lastchat:<socketId>` | string | 5 min | lets a user report a chat that just ended |
-| `blk:<ipA>\|<ipB>` | string | 24h | never re-match a reporter with the reported user |
-| `ban:<ipHash>` | string (JSON) | ban length | cooldowns and bans |
-| `reported:<ipHash>` | zset | 24h | distinct reporters (escalation) |
+| `blk:<devA>\|<devB>` | string | 24h | never re-match a reporter with the reported device |
+| `ban:d:<device>`, `ban:i:<ipHash>` | string (JSON) | ban length (IP: max 1 h) | cooldowns and bans |
+| `reported:<device>` | zset | 24h | distinct reporting devices (escalation) |
 | `rep:<id>`, `reports:open` | string, zset | 30d | report records and moderation queue |
-| `rl:<bucket>:<ip>:<window>` | counter | window | rate limits |
+| `devhist:<device>` | hash | 180d | slim report history per device (reason, date, outcome) |
+| `appeal:<id>`, `appeals:open` | string, zset | 30d | ban appeals, linked to the ban and its report |
+| `rl:<bucket>:<device or ipHash>:<window>` | counter | window | rate limits, admin login lockout (`admin_fail`) |
 | `stats:<date>`, `uv:<date>` | hash, HyperLogLog | 400d | daily KPIs, unique visitors (anonymous) |
 | `nodes` | hash | – | per-replica connection counts → "N online" |
 

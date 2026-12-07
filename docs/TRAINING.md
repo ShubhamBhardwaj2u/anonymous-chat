@@ -6,7 +6,10 @@ Each week has a goal, what to read, and a hands-on exercise. Do the exercises on
 
 ## Week 1: Run it, break it, read it
 - **Read:** `docs/ARCHITECTURE.md`, then `app/src/socket/chat.ts` from top to bottom.
-- **Do:** run it locally (README "Local development"). Open two browser windows and chat with yourself.
+- **Do:** run it locally (README "Local development"). Open a normal and a private/incognito window (or two
+  different browsers) and chat with yourself. Two tabs of the *same* window never match: they are the same device.
+  On Windows PowerShell, use `npm.cmd` if `npm` is blocked by the execution policy, and set env vars with
+  `$env:ADMIN_TOKEN="dev-admin-token"; npm.cmd run dev`.
 - **Do:** run `npm test` and read `app/test/chat.test.ts`. Every test is a feature spec in plain code.
 - **Exercise:** change the idle timeout to 2 minutes via env var only (no code change). Why does that work? (`src/config.ts`)
 - **Check yourself:** why can't two app replicas ever match the same stranger? (Answer: `src/core/lua.ts`, Redis runs scripts atomically.)

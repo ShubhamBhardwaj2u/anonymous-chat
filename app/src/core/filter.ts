@@ -4,7 +4,7 @@ const LINK_RE =
   /(https?:\/\/|www\.|\b[a-z0-9-]{2,}\.(com|net|org|io|gg|me|xyz|ru|ly|co|app|link|site|club|info|top|tk|live|shop|online|onion|to|cc)\b|t\.me\/|discord\.gg)/i;
 
 // Zero-width / bidi control characters are used to dodge filters and spoof text direction.
-const INVISIBLE_RE = /[​-‏‪-‮⁠-⁤﻿]/g;
+export const INVISIBLE_RE = /[​-‏‪-‮⁠-⁤﻿]/g;
 
 export type FilterVerdict =
   | { ok: true; text: string }

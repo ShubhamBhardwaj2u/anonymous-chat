@@ -1,4 +1,3 @@
-import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import type { Logger } from 'pino';
@@ -6,9 +5,10 @@ import { z } from 'zod';
 import type { Config } from '../config.js';
 import { clientIp, hashIp } from '../core/ip.js';
 import { registry } from '../core/metrics.js';
-import { safeEqual, signPass, verifyTurnstile } from '../core/pass.js';
-import type { Store } from '../core/store.js';
+import { newDeviceId, readDevice, safeEqual, signDevice, signPass, verifyTurnstile } from '../core/pass.js';
+import type { Report, Store } from '../core/store.js';
 import type { ChatService } from '../socket/chat.js';
+import { htmlPages } from './assets.js';
 
 const PASS_TTL_MS = 12 * 3600 * 1000;
 
@@ -57,8 +57,13 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
     const ok = await isReady();
     res.status(ok ? 200 : 503).json({ status: ok ? 'ready' : 'not_ready' });
   });
-  // /metrics is blocked at the reverse proxy; only Prometheus on the internal network reaches it.
-  app.get('/metrics', async (_req, res) => {
+  // Only Prometheus on the internal network may read /metrics. Anything that came through a
+  // proxy (Caddy, Cloudflare, a tunnel) carries a forwarding header and is refused, so the
+  // metrics stay private even when the app is exposed without Caddy in front.
+  app.get('/metrics', async (req, res) => {
+    if (req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || req.headers['forwarded']) {
+      return void res.status(404).end();
+    }
     res.type(registry.contentType).send(await registry.metrics());
   });
 
@@ -77,13 +82,21 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
     res.json({ online: chat().onlineTotal });
   });
 
-  /** Age gate + bot check. Returns a signed pass required by the WebSocket handshake. */
+  /**
+   * Age gate + bot check. Returns a signed pass required by the WebSocket handshake,
+   * and the browser's device token (re-used if the browser already has a valid one).
+   */
   app.post('/api/session', async (req, res) => {
-    const body = z.object({ ageConfirmed: z.literal(true), turnstileToken: z.string().optional() }).safeParse(req.body);
+    const body = z
+      .object({ ageConfirmed: z.literal(true), turnstileToken: z.string().optional(), device: z.string().optional() })
+      .safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: 'age_confirmation_required' });
     const ip = ipOf(req);
-    if (!(await store.hit('session', ip, 30, 60))) return void res.status(429).json({ error: 'rate_limited' });
-    const ban = await store.getBan(ip);
+    if (!(await store.hit('session', ip, cfg.SESSIONS_PER_MINUTE_PER_IP, 60))) {
+      return void res.status(429).json({ error: 'rate_limited' });
+    }
+    const dev = readDevice(body.data.device, cfg.SESSION_SECRET) ?? newDeviceId();
+    const ban = await store.activeBan(dev, ip);
     if (ban) return void res.status(403).json({ error: 'banned', until: ban.until, reason: ban.reason });
     if (turnstile) {
       const rawIp = clientIp(req.headers, req.socket.remoteAddress, cfg.TRUST_PROXY_HOPS);
@@ -91,7 +104,11 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
         return void res.status(403).json({ error: 'bot_check_failed' });
       }
     }
-    res.json({ pass: signPass({ ip, exp: Date.now() + PASS_TTL_MS }, cfg.IP_HASH_SECRET), expiresIn: PASS_TTL_MS });
+    res.json({
+      pass: signPass({ ip, dev, exp: Date.now() + PASS_TTL_MS }, cfg.SESSION_SECRET),
+      device: signDevice(dev, cfg.SESSION_SECRET),
+      expiresIn: PASS_TTL_MS,
+    });
   });
 
   app.post('/api/feedback', async (req, res) => {
@@ -100,10 +117,24 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
       .safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: 'invalid' });
     const ip = ipOf(req);
-    if (!(await store.hit('feedback', ip, cfg.FEEDBACK_PER_DAY_PER_IP, 86400))) {
-      return void res.status(429).json({ error: 'rate_limited' });
+    const dev = readDevice(req.headers['x-device-token'], cfg.SESSION_SECRET);
+
+    if (body.data.kind === 'appeal') {
+      // An appeal from someone who is banned is linked to that ban (and its report) automatically.
+      // It has its own limit (it is already one per ban), so earlier feedback never blocks an appeal.
+      const active = await store.activeBanTarget(dev, ip);
+      if (active) {
+        if (!(await store.hit('appeal:d', dev ?? ip, 10, 86400))) return void res.status(429).json({ error: 'rate_limited' });
+        const appeal = await store.createAppeal({ text: body.data.text, dev, ip, ...active }, cfg.REPORT_RETENTION_DAYS);
+        if (!appeal) return void res.status(409).json({ error: 'already_appealed' });
+        return void res.json({ ok: true, appeal: true });
+      }
     }
-    await store.addFeedback(ip, body.data.text, body.data.kind);
+
+    const okDevice = !dev || (await store.hit('feedback:d', dev, cfg.FEEDBACK_PER_DAY_PER_DEVICE, 86400));
+    const okIp = await store.hit('feedback:i', ip, cfg.FEEDBACK_PER_DAY_PER_IP, 86400);
+    if (!okDevice || !okIp) return void res.status(429).json({ error: 'rate_limited' });
+    await store.addFeedback(ip, dev, body.data.text, body.data.kind);
     res.json({ ok: true });
   });
 
@@ -113,10 +144,20 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
     if (!cfg.ADMIN_TOKEN) return void res.status(404).end();
     const ip = ipOf(req);
     if (!(await store.hit('admin', ip, 120, 60))) return void res.status(429).end();
+    // Brute-force lockout: after 20 wrong tokens in an hour, even the right one is refused.
+    if (await store.isLimited('admin_fail', ip, 20, 3600)) {
+      return void res.status(429).json({ error: 'locked_out' });
+    }
+    // A short token is only acceptable when the request comes straight from this machine.
+    const viaProxy = Boolean(req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip']);
+    const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
+    if (cfg.ADMIN_TOKEN.length < 32 && (viaProxy || !loopback)) {
+      log.warn('admin token too weak for a non-local request');
+      return void res.status(403).json({ error: 'weak_admin_token' });
+    }
     const token = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
     if (!token || !safeEqual(token, cfg.ADMIN_TOKEN)) {
       log.warn('admin auth failed');
-      // Slow brute force down further: 20 failures / hour / IP.
       await store.hit('admin_fail', ip, 20, 3600);
       return void res.status(401).json({ error: 'unauthorized' });
     }
@@ -127,59 +168,157 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
     res.json({
       online: await store.heartbeat(chat().nodeId, chat().localConnections, 20_000),
       queue: await store.queueSizes(),
+      activeBans: (await store.listBans()).length,
+      openReports: await (async () => {
+        const open = await store.listOpenReports(500);
+        return { total: open.length, high: open.filter((r) => r.priority === 'high').length };
+      })(),
+      openAppeals: await store.countOpenAppeals(),
       days: await store.dailyStats(14),
     });
   });
-  admin.get('/reports', async (_req, res) => void res.json(await store.listOpenReports(200)));
+
+  /** A report plus its appeals and whether the reporter/reported pair is still blocked. */
+  const withContext = async (r: Report) => ({
+    ...r,
+    appeals: await store.getAppeals(r.appealIds ?? []),
+    pairBlocked: await store.isPairBlocked(r.reporterDevice, r.reportedDevice),
+    /** Other reports against the same device in the retention window. */
+    history: (await store.reportsAgainst(r.reportedDevice)).filter((h) => h.id !== r.id),
+  });
+  admin.get('/reports', async (_req, res) => {
+    res.json(await Promise.all((await store.listOpenReports(200)).map(withContext)));
+  });
   admin.get('/reports/:id', async (req, res) => {
     const r = await store.getReport(String(req.params.id));
     if (!r) return void res.status(404).end();
-    res.json(r);
+    res.json(await withContext(r));
   });
+  /** Lift the "never match these two again" block, e.g. after a false report or a test. */
+  admin.post('/reports/:id/unblock-pair', async (req, res) => {
+    const r = await store.getReport(String(req.params.id));
+    if (!r) return void res.status(404).end();
+    res.json({ removed: await store.unblockPair(r.reporterDevice, r.reportedDevice) });
+  });
+
+  /**
+   * A false report is undone: its bans and its weight in escalation. Two things stay on purpose:
+   * the 24h pair block (the reporter did not want to talk to that person, true or not), and the
+   * report in the device's history (marked as dismissed), so a later report shows the full story.
+   */
+  const undoReport = async (r: Report) => {
+    await store.unban({ kind: 'device', id: r.reportedDevice });
+    await store.unban({ kind: 'ip', id: r.reportedIp });
+    await store.forgetReportAgainst(r.reportedDevice, r.reporterDevice);
+  };
+  const closeAppeals = async (r: Report, status: 'accepted' | 'rejected', resolution: string) => {
+    for (const a of await store.getAppeals(r.appealIds ?? [])) {
+      if (a.status === 'open') await store.resolveAppeal(a.id, status, resolution);
+    }
+  };
   admin.post('/reports/:id/resolve', async (req, res) => {
     const body = z
       .object({
         action: z.enum(['dismiss', 'ban', 'unban_and_dismiss']),
         minutes: z.number().int().positive().nullable().optional(),
+        /** Also ban the IP (capped at IP_BAN_MAX_MINUTES because IPs are shared). */
+        includeIp: z.boolean().optional(),
         note: z.string().max(500).optional(),
       })
       .safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: 'invalid' });
     const report = await store.getReport(String(req.params.id));
     if (!report) return void res.status(404).end();
-    const { action, minutes, note } = body.data;
+    const { action, minutes, includeIp, note } = body.data;
+    const why = `Moderator: ${report.reason}`;
     if (action === 'ban') {
-      await chat().applyBan(report.reportedIp, minutes ?? null, `Moderator: ${report.reason}`, 'admin');
+      await chat().applyBan({ kind: 'device', id: report.reportedDevice }, minutes ?? null, why, 'admin', report.id);
+      if (includeIp) {
+        const ipMinutes = Math.min(minutes ?? cfg.IP_BAN_MAX_MINUTES, cfg.IP_BAN_MAX_MINUTES);
+        await chat().applyBan({ kind: 'ip', id: report.reportedIp }, ipMinutes, why, 'admin', report.id);
+      }
+      await closeAppeals(report, 'rejected', 'Ban confirmed by a moderator');
     } else if (action === 'unban_and_dismiss') {
-      await store.unban(report.reportedIp);
+      await undoReport(report);
+      await closeAppeals(report, 'accepted', 'Report dismissed as false');
+    } else {
+      // A dismissed report no longer counts toward escalation (any cooldown already given stays,
+      // so an appeal against it is answered "ban kept").
+      await store.forgetReportAgainst(report.reportedDevice, report.reporterDevice);
+      await closeAppeals(report, 'rejected', 'Case closed, automatic cooldown kept');
     }
-    const resolution = `${action}${action === 'ban' ? ` ${minutes ? `${minutes}m` : 'permanent'}` : ''}${note ? ` – ${note}` : ''}`;
+    const length = minutes ? `${minutes}m` : 'permanent';
+    const resolution = `${action}${action === 'ban' ? ` device ${length}${includeIp ? ' + IP' : ''}` : ''}${note ? ` – ${note}` : ''}`;
     res.json(await store.resolveReport(report.id, action === 'ban' ? 'actioned' : 'dismissed', resolution));
   });
   admin.get('/bans', async (_req, res) => void res.json(await store.listBans()));
+  const banTarget = z.object({ kind: z.enum(['device', 'ip']), id: z.string().regex(/^[a-f0-9]{32}$/) });
   admin.post('/bans', async (req, res) => {
-    const body = z
-      .object({ ip: z.string().regex(/^[a-f0-9]{32}$/), minutes: z.number().int().positive().nullable(), reason: z.string().max(200) })
+    const body = banTarget
+      .extend({ minutes: z.number().int().positive().nullable(), reason: z.string().max(200) })
       .safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: 'invalid' });
-    res.json(await chat().applyBan(body.data.ip, body.data.minutes, body.data.reason, 'admin'));
+    const { kind, id, reason } = body.data;
+    const minutes = kind === 'ip' ? Math.min(body.data.minutes ?? cfg.IP_BAN_MAX_MINUTES, cfg.IP_BAN_MAX_MINUTES) : body.data.minutes;
+    res.json(await chat().applyBan({ kind, id }, minutes, reason, 'admin'));
   });
-  admin.delete('/bans/:ip', async (req, res) => void res.json({ removed: await store.unban(String(req.params.ip)) }));
+  admin.delete('/bans/:kind/:id', async (req, res) => {
+    const t = banTarget.safeParse(req.params);
+    if (!t.success) return void res.status(400).json({ error: 'invalid' });
+    res.json({ removed: await store.unban(t.data) });
+  });
+  // ------------------------------------------------------------------ appeals
+  admin.get('/appeals', async (_req, res) => {
+    const appeals = await store.listOpenAppeals(200);
+    res.json(
+      await Promise.all(
+        appeals.map(async (a) => {
+          const r = a.reportId ? await store.getReport(a.reportId) : null;
+          return { ...a, report: r ? await withContext(r) : null, banActive: Boolean(await store.getBan(a.ban)) };
+        }),
+      ),
+    );
+  });
+  admin.post('/appeals/:id/resolve', async (req, res) => {
+    const body = z.object({ action: z.enum(['accept', 'reject']), note: z.string().max(500).optional() }).safeParse(req.body);
+    if (!body.success) return void res.status(400).json({ error: 'invalid' });
+    const appeal = await store.getAppeal(String(req.params.id));
+    if (!appeal) return void res.status(404).end();
+    const { action, note } = body.data;
+    const report = appeal.reportId ? await store.getReport(appeal.reportId) : null;
+    if (action === 'accept') {
+      // Lift the appealed ban, and if it came from a report, undo that report entirely.
+      await store.unban(appeal.ban);
+      if (report) {
+        await undoReport(report);
+        if (report.status === 'open') await store.resolveReport(report.id, 'dismissed', `appeal accepted${note ? ` – ${note}` : ''}`);
+      }
+    } else if (report && report.status === 'open') {
+      await store.resolveReport(report.id, 'actioned', `appeal rejected, ban kept${note ? ` – ${note}` : ''}`);
+    }
+    const resolution = `${action === 'accept' ? 'accepted: ban lifted' : 'rejected: ban kept'}${note ? ` – ${note}` : ''}`;
+    res.json(await store.resolveAppeal(appeal.id, action === 'accept' ? 'accepted' : 'rejected', resolution));
+  });
+
   admin.get('/feedback', async (_req, res) => void res.json(await store.listFeedback()));
 
   app.use('/api/admin', admin);
 
   // ------------------------------------------------------------- static site
+  const pages = htmlPages(publicDir, cfg.NODE_ENV !== 'production');
+  app.use(pages.middleware);
   app.use(
     express.static(publicDir, {
-      extensions: ['html'],
+      index: false,
       setHeaders: (res, file) => {
-        // HTML always revalidates so deploys show up instantly; assets are cached briefly.
-        res.setHeader('Cache-Control', file.endsWith('.html') ? 'no-cache' : 'public, max-age=3600');
+        if (file.endsWith('.html')) return void res.setHeader('Cache-Control', 'no-cache');
+        // Versioned URLs (?v=<hash>) never change content, so cache them forever.
+        const versioned = typeof res.req.query.v === 'string';
+        res.setHeader('Cache-Control', versioned ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
       },
     }),
   );
-  app.use((_req, res) => void res.status(404).sendFile(path.join(publicDir, '404.html')));
+  app.use(pages.notFound);
 
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
     log.error({ err }, 'http error');

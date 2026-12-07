@@ -6,10 +6,11 @@ const els = {
   home: $('home'), chat: $('chat'), banned: $('banned'),
   online: $('onlineCount'), status: $('statusText'), messages: $('messages'), typing: $('typing'),
   input: $('input'), send: $('sendBtn'), skip: $('skipBtn'), report: $('reportBtn'), composer: $('composer'),
+  note: $('noteInput'), noteCount: $('noteCount'), noteError: $('noteError'),
   tagList: $('tagList'), tagBox: $('tagBox'), interest: $('interestInput'), start: $('startBtn'),
   ageModal: $('ageModal'), ageForm: $('ageForm'), ageCheck: $('ageCheck'), ageError: $('ageError'),
   reportModal: $('reportModal'), reportForm: $('reportForm'), reportDetails: $('reportDetails'),
-  feedbackModal: $('feedbackModal'), feedbackForm: $('feedbackForm'), feedbackText: $('feedbackText'), feedbackKind: $('feedbackKind'),
+  feedbackModal: $('feedbackModal'), feedbackForm: $('feedbackForm'), feedbackError: $('feedbackError'), feedbackSend: $('feedbackSend'), feedbackText: $('feedbackText'), feedbackKind: $('feedbackKind'),
   banText: $('banText'), toasts: $('toasts'), sound: $('soundBtn'), theme: $('themeBtn'),
 };
 
@@ -36,6 +37,8 @@ let pass = null; // { token, exp }
 /** 'idle' | 'searching' | 'chatting' | 'ended' */
 let phase = 'idle';
 let interests = store.get('interests', []);
+let note = store.get('note', '');
+note = note.slice(0, 40);
 let soundOn = store.get('sound', true);
 let skipConfirm = false;
 let skipTimer = null;
@@ -46,6 +49,12 @@ let unread = 0;
 let reportTarget = 'current';
 let canReportPrevious = false;
 let resumeOnReconnect = false;
+/** Set when the user confirms a skip: the next 'ended' starts a new search. */
+let autoNext = false;
+/** After a skip, offer "report the stranger you just skipped" on the next screen. */
+let offerReportPrevious = false;
+let turnstileReady = Promise.reject(new Error('turnstile not configured'));
+turnstileReady.catch(() => {});
 
 // --------------------------------------------------------------------- utils
 function toast(text, ms = 3500) {
@@ -217,12 +226,17 @@ async function requestPass() {
   const res = await fetch('/api/session', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ ageConfirmed: true, turnstileToken: turnstileToken || undefined }),
+    body: JSON.stringify({
+      ageConfirmed: true,
+      turnstileToken: turnstileToken || undefined,
+      device: store.get('device', undefined),
+    }),
   });
   const body = await res.json().catch(() => ({}));
   if (res.status === 403 && body.error === 'banned') { showBanned(body); throw new Error('banned'); }
   if (!res.ok) throw new Error(body.error || 'session_failed');
   pass = { token: body.pass, exp: Date.now() + body.expiresIn };
+  if (body.device) store.set('device', body.device); // one id per browser, kept across visits
   sessionStorage.setItem('pass', JSON.stringify(pass));
 }
 
@@ -235,10 +249,16 @@ function ensurePass() {
   return new Promise((resolve, reject) => {
     els.ageError.classList.add('hidden');
     els.ageCheck.checked = store.get('ageConfirmed', false);
-    if (config.turnstileSiteKey && window.turnstile) {
+    if (config.turnstileSiteKey) {
       turnstileToken = '';
-      if (turnstileWidget !== null) turnstile.reset(turnstileWidget);
-      else turnstileWidget = turnstile.render('#turnstile', { sitekey: config.turnstileSiteKey, callback: (t) => { turnstileToken = t; } });
+      // The Turnstile script loads asynchronously: wait for it instead of silently skipping the widget.
+      turnstileReady.then(() => {
+        if (turnstileWidget !== null) turnstile.reset(turnstileWidget);
+        else turnstileWidget = turnstile.render('#turnstile', { sitekey: config.turnstileSiteKey, callback: (t) => { turnstileToken = t; } });
+      }).catch(() => {
+        els.ageError.textContent = 'The "I am human" check could not load. Check your connection and reload the page.';
+        els.ageError.classList.remove('hidden');
+      });
     }
     const onSubmit = async (e) => {
       e.preventDefault();
@@ -305,13 +325,20 @@ function connect() {
 
   socket.on('searching', () => setPhase('searching'));
 
-  socket.on('matched', ({ interests: common = [] }) => {
+  socket.on('matched', ({ interests: common = [], note: theirNote = '' }) => {
     els.messages.replaceChildren();
     canReportPrevious = false;
+    autoNext = false;
     setPhase('chatting');
     const parts = ['You\'re now chatting with a random stranger. Say hi!'];
     sys(parts, { strong: true });
     if (common.length) sys(['You both like: ', ...common.map(chip)]);
+    if (theirNote) {
+      const n = document.createElement('span');
+      n.className = 'their-note';
+      n.textContent = `“${theirNote}”`;
+      sys(['📝 Stranger\'s note:', n]);
+    }
     sys('Stay safe: don\'t share personal info. Press Esc to skip.');
     beep(880);
     if (document.hidden) setUnread(unread + 1);
@@ -330,6 +357,13 @@ function connect() {
     const wasChatting = phase === 'chatting';
     setPhase('ended');
     canReportPrevious = wasChatting && reason !== 'report';
+    if (autoNext && by === 'you' && reason === 'skip') {
+      autoNext = false;
+      offerReportPrevious = canReportPrevious;
+      search();
+      return;
+    }
+    autoNext = false;
     const text =
       reason === 'restart' ? 'Server is updating. Reconnecting you…'
       : reason === 'idle' ? 'Chat closed due to inactivity.'
@@ -345,6 +379,18 @@ function connect() {
   });
 
   socket.on('idle', () => { if (phase === 'searching') setPhase('ended'); });
+
+  // The server refused to start a search (e.g. skipping too fast): never leave the spinner running.
+  socket.on('search_rejected', ({ code, message }) => {
+    if (code === 'note') {
+      // Fix the note on the home screen, where it is typed.
+      goHome();
+      showNoteError(message);
+      return;
+    }
+    setPhase('ended');
+    sys(message || 'Could not start a search.', { actions: [{ label: 'Try again', cls: 'btn btn-primary', onClick: () => search() }] });
+  });
 
   socket.on('notice', ({ message }) => {
     if (phase === 'searching' || phase === 'chatting') sys(message);
@@ -374,7 +420,14 @@ function search() {
   if (!socket?.connected) { setPhase('searching'); return connect(); }
   els.messages.replaceChildren();
   setPhase('searching');
-  socket.emit('search', { interests });
+  if (offerReportPrevious) {
+    // The server keeps the skipped chat reportable for a few minutes.
+    offerReportPrevious = false;
+    sys('Skipped. Was that stranger breaking the rules?', {
+      actions: [{ label: '⚑ Report them', cls: 'btn', onClick: (e) => { e.target.closest('.sys')?.remove(); openReport('previous'); } }],
+    });
+  }
+  socket.emit('search', { interests, note });
 }
 
 function goHome() {
@@ -394,9 +447,9 @@ function skipAction() {
       skipTimer = setTimeout(resetSkip, 3000);
       return;
     }
+    // The server answers with 'ended'; the 'ended' handler then starts the next search.
+    autoNext = true;
     socket.emit('leave');
-    // Server answers with 'ended'; then immediately look for the next person.
-    socket.once('ended', () => search());
   }
 }
 
@@ -454,6 +507,21 @@ function openReport(target) {
 }
 
 // ------------------------------------------------------------------- wiring
+function showNoteError(message) {
+  els.noteError.textContent = message;
+  els.noteError.classList.toggle('hidden', !message);
+  if (message) els.note.focus();
+}
+els.note.value = note;
+els.noteCount.textContent = `${note.length}/40`;
+els.note.addEventListener('input', () => {
+  note = els.note.value;
+  store.set('note', note);
+  els.noteCount.textContent = `${note.length}/40`;
+  showNoteError('');
+});
+els.note.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); startChat(); } });
+
 els.start.addEventListener('click', startChat);
 els.skip.addEventListener('click', skipAction);
 els.report.addEventListener('click', () => openReport('current'));
@@ -502,14 +570,30 @@ document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('cli
 
 els.feedbackForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const res = await fetch('/api/feedback', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text: els.feedbackText.value, kind: els.feedbackKind.value }),
-  }).catch(() => null);
-  if (res?.ok) { els.feedbackModal.close(); els.feedbackForm.reset(); toast('Thanks! We read every message.'); }
-  else toast(res?.status === 429 ? 'You\'ve sent a lot of feedback today. Try again tomorrow.' : 'Could not send. Please try again.');
+  // Errors are shown inside the dialog: a toast would sit behind its backdrop, unseen.
+  const error = (text) => { els.feedbackError.textContent = text; els.feedbackError.classList.remove('hidden'); };
+  els.feedbackError.classList.add('hidden');
+  els.feedbackSend.disabled = true;
+  try {
+    const res = await fetch('/api/feedback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-device-token': store.get('device', '') },
+      body: JSON.stringify({ text: els.feedbackText.value, kind: els.feedbackKind.value }),
+    }).catch(() => null);
+    const body = res ? await res.json().catch(() => ({})) : {};
+    if (res?.ok) {
+      els.feedbackModal.close();
+      els.feedbackForm.reset();
+      toast(body.appeal ? 'Appeal sent. A moderator will review it together with the report.' : 'Thanks! We read every message.');
+    } else if (res?.status === 409) error('You already appealed this ban. A moderator will review it.');
+    else if (res?.status === 429) error(els.feedbackKind.value === 'appeal' ? 'Too many appeals today. Please try again tomorrow.' : 'You\'ve sent a lot of feedback today. Try again tomorrow.');
+    else if (res?.status === 400) error('Please write at least a few words.');
+    else error('Could not send. Check your connection and try again.');
+  } finally {
+    els.feedbackSend.disabled = false;
+  }
 });
+els.feedbackModal.addEventListener('close', () => els.feedbackError.classList.add('hidden'));
 
 els.sound.classList.toggle('off', !soundOn);
 els.sound.addEventListener('click', () => { soundOn = !soundOn; store.set('sound', soundOn); els.sound.classList.toggle('off', !soundOn); });
@@ -530,12 +614,20 @@ els.theme.addEventListener('click', () => {
   if (config.turnstileSiteKey) {
     const s = document.createElement('script');
     s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+    turnstileReady = new Promise((resolve, reject) => { s.onload = resolve; s.onerror = reject; });
+    turnstileReady.catch(() => {});
     s.async = true;
     document.head.append(s);
   }
   // Connect early (when we already hold a pass) so the online counter is live on the home page.
   if (passValid()) connect();
   else {
-    fetch('/api/online').then((r) => r.json()).then(({ online }) => { els.online.textContent = Number(online).toLocaleString(); }).catch(() => {});
+    // No socket yet (first visit): keep the counter fresh over HTTP until one connects.
+    const poll = () => {
+      if (socket?.connected || document.hidden) return;
+      fetch('/api/online').then((r) => r.json()).then(({ online }) => { els.online.textContent = Number(online).toLocaleString(); }).catch(() => {});
+    };
+    poll();
+    setInterval(poll, 15_000);
   }
 })();

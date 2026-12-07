@@ -30,6 +30,8 @@ const schema = z.object({
 
   /** Secret used to HMAC IP addresses. We never store raw IPs. Must be long and random in production. */
   IP_HASH_SECRET: z.string().min(16).default('dev-only-insecure-ip-hash-secret'),
+  /** Signs session passes and device tokens. Separate from IP_HASH_SECRET so either can be rotated alone. */
+  SESSION_SECRET: z.string().min(16).default('dev-only-insecure-session-secret'),
 
   /** Bearer token for /api/admin. Empty disables the admin API entirely. */
   ADMIN_TOKEN: z.string().default(''),
@@ -38,8 +40,8 @@ const schema = z.object({
   TURNSTILE_SITE_KEY: z.string().default(''),
   TURNSTILE_SECRET_KEY: z.string().default(''),
 
-  /** Allow two tabs from the same IP to be matched together (handy for local testing). */
-  ALLOW_SAME_IP_MATCH: bool.default(false),
+  /** Allow the same device (two tabs of one browser) to be matched with itself. Local testing only. */
+  ALLOW_SAME_DEVICE_MATCH: bool.default(false),
 
   /** Seconds an interest-tag search waits before falling back to random matching. */
   INTEREST_FALLBACK_SECONDS: z.coerce.number().int().min(0).default(10),
@@ -55,15 +57,40 @@ const schema = z.object({
   /** Links are refused during the first N seconds of a chat (spam bots paste links instantly). */
   LINK_BLOCK_SECONDS: z.coerce.number().int().min(0).default(30),
 
-  MAX_CONNECTIONS_PER_IP: z.coerce.number().int().positive().default(6),
-  SEARCHES_PER_MINUTE_PER_IP: z.coerce.number().int().positive().default(30),
-  REPORTS_PER_HOUR_PER_IP: z.coerce.number().int().positive().default(5),
-  FEEDBACK_PER_DAY_PER_IP: z.coerce.number().int().positive().default(3),
+  /*
+   * Limits are enforced per DEVICE (one browser) and, much more loosely, per IP.
+   * IP limits are high on purpose: mobile carriers put thousands of users behind
+   * one IPv4 address (CGNAT), so a tight IP limit would block innocent strangers.
+   */
+  MAX_CONNECTIONS_PER_DEVICE: z.coerce.number().int().positive().default(6),
+  MAX_CONNECTIONS_PER_IP: z.coerce.number().int().positive().default(300),
+  SEARCHES_PER_MINUTE_PER_DEVICE: z.coerce.number().int().positive().default(30),
+  SEARCHES_PER_MINUTE_PER_IP: z.coerce.number().int().positive().default(600),
+  REPORTS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(5),
+  REPORTS_PER_HOUR_PER_IP: z.coerce.number().int().positive().default(60),
+  FEEDBACK_PER_DAY_PER_DEVICE: z.coerce.number().int().positive().default(3),
+  FEEDBACK_PER_DAY_PER_IP: z.coerce.number().int().positive().default(100),
+  SESSIONS_PER_MINUTE_PER_IP: z.coerce.number().int().positive().default(120),
+  /**
+   * Bans hit the device. The IP is also banned only for severe reports or when a
+   * moderator chooses it, and never longer than this, because one shared IP can
+   * be thousands of people.
+   */
+  IP_BAN_MAX_MINUTES: z.coerce.number().int().positive().default(60),
 
   /** How long a closed chat's transcript is kept so it can still be reported. */
   TRANSCRIPT_TTL_SECONDS: z.coerce.number().int().positive().default(300),
   /** How long report records (incl. evidence transcript) are retained. */
   REPORT_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
+
+  /**
+   * How long a slim record of each report (reason, date, outcome; never messages) is kept per
+   * device, so moderators can see repeat offenders after the full report has expired.
+   */
+  REPORT_HISTORY_DAYS: z.coerce.number().int().positive().default(180),
+
+  /** How often idle chats / stale searches are checked. */
+  SWEEP_INTERVAL_MS: z.coerce.number().int().positive().default(15_000),
 
   /** Optional file with one blocked term/regex per line (auto-flags + ends chat). */
   BLOCKED_TERMS_FILE: z.string().default(''),
@@ -79,8 +106,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const cfg = parsed.data;
   if (cfg.NODE_ENV === 'production') {
-    if (cfg.IP_HASH_SECRET.startsWith('dev-only')) {
-      throw new Error('IP_HASH_SECRET must be set to a long random value in production');
+    if (cfg.IP_HASH_SECRET.startsWith('dev-only') || cfg.SESSION_SECRET.startsWith('dev-only')) {
+      throw new Error('IP_HASH_SECRET and SESSION_SECRET must be set to long random values in production');
+    }
+    if (cfg.IP_HASH_SECRET === cfg.SESSION_SECRET) {
+      throw new Error('IP_HASH_SECRET and SESSION_SECRET must be different');
     }
     if (cfg.ADMIN_TOKEN && cfg.ADMIN_TOKEN.length < 32) {
       throw new Error('ADMIN_TOKEN must be at least 32 characters in production');

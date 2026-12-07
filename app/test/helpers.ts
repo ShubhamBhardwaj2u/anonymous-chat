@@ -11,7 +11,7 @@ export function testConfig(overrides: Record<string, string> = {}): Config {
     REDIS_URL: redisUrl(),
     REDIS_PREFIX: 'test:',
     TRUST_PROXY_HOPS: '1',
-    ALLOW_SAME_IP_MATCH: 'false',
+    ALLOW_SAME_DEVICE_MATCH: 'false',
     ADMIN_TOKEN: 'test-admin-token-0123456789abcdef0123',
     INTEREST_FALLBACK_SECONDS: '10',
     LINK_BLOCK_SECONDS: '30',
@@ -43,19 +43,33 @@ export function nextIp(): string {
   return `10.0.${Math.floor(ipCounter / 250)}.${ipCounter % 250}`;
 }
 
-export async function getPass(port: number, ip: string): Promise<string> {
+export interface Session {
+  pass: string;
+  /** Signed device token, as the browser keeps it in localStorage. */
+  device: string;
+}
+/** Like the browser: POST /api/session, re-using a device token when one is given. */
+export async function getSession(port: number, ip: string, device?: string): Promise<Session> {
   const res = await fetch(`http://127.0.0.1:${port}/api/session`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-forwarded-for': ip },
-    body: JSON.stringify({ ageConfirmed: true }),
+    body: JSON.stringify({ ageConfirmed: true, device }),
   });
-  if (!res.ok) throw new Error(`session ${res.status}`);
-  return ((await res.json()) as { pass: string }).pass;
+  if (!res.ok) throw Object.assign(new Error(`session ${res.status}`), { status: res.status });
+  return (await res.json()) as Session;
 }
+export async function getPass(port: number, ip: string, device?: string): Promise<string> {
+  return (await getSession(port, ip, device)).pass;
+}
+/** The raw device id inside a device token (what bans and reports refer to). */
+export const deviceId = (token: string) => token.slice(0, token.indexOf('.'));
 
 export const clients: Socket[] = [];
-export async function client(port: number, ip = nextIp()): Promise<Socket & { ip: string }> {
-  const pass = await getPass(port, ip);
+export type TestClient = Socket & { ip: string; device: string };
+/** A browser: its own IP unless given, and its own device unless a device token is given. */
+export async function client(port: number, ip = nextIp(), device?: string): Promise<TestClient> {
+  const sess = await getSession(port, ip, device);
+  const pass = sess.pass;
   const s = ioClient(`http://127.0.0.1:${port}`, {
     transports: ['websocket'],
     auth: { pass },
@@ -68,7 +82,7 @@ export async function client(port: number, ip = nextIp()): Promise<Socket & { ip
     s.once('connect', () => resolve());
     s.once('connect_error', reject);
   });
-  return Object.assign(s, { ip });
+  return Object.assign(s, { ip, device: sess.device });
 }
 export function closeClients(): void {
   for (const c of clients.splice(0)) c.close();

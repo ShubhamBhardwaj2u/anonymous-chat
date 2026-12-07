@@ -8,7 +8,7 @@ install: ## Install app dependencies
 	cd app && npm ci
 
 dev: ## Run the app with hot reload (needs Redis on localhost:6379)
-	cd app && ALLOW_SAME_IP_MATCH=true ADMIN_TOKEN=dev-admin-token npm run dev
+	cd app && ADMIN_TOKEN=dev-admin-token npm run dev
 
 test: ## Run the test suite
 	cd app && npm test

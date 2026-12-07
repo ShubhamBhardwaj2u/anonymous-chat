@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest';
+import { ContentFilter } from '../src/core/filter.js';
+import { checkNote } from '../src/core/note.js';
+
+const filter = new ContentFilter(1000, '');
+filter.setBlockedTerms(['!badword']);
+const code = (text: string) => {
+  const v = checkNote(text, filter);
+  return v.ok ? 'ok' : v.code;
+};
+
+describe('stranger notes', () => {
+  it('allows ordinary notes, including adult ages and preferences', () => {
+    for (const t of [
+      'Looking for female 24',
+      'Here to talk cricket 🏏',
+      'm 25, bored at work',
+      'Need someone to practice English with',
+      'JEE dropper, 19, want a study buddy',
+      'I am 30 and new here',
+      'Love 90s music',
+      'Can talk for 2 hours',
+      '',
+    ]) expect(code(t), t).toBe('ok');
+  });
+
+  it('refuses notes that mention an age under 18', () => {
+    for (const t of ['I am 16', "i'm 15 lol", 'age 14', '16 f', 'girl 17', 'f/15', '15 yo', '16 years old', 'class 10 student', '9th grade', 'boy 13']) {
+      expect(code(t), t).toBe('minor');
+    }
+  });
+
+  it('refuses contact details, other apps and links', () => {
+    for (const t of ['add me @cool_guy99', 'call 98765 43210', 'my insta is cool.guy', 'telegram only', 'dm me', 'whatsapp me']) {
+      expect(code(t), t).toBe('contact');
+    }
+    expect(code('see mysite.com')).toBe('link');
+  });
+
+  it('applies the blocked-terms list and the length cap, and cleans whitespace', () => {
+    expect(code('this has badword in it')).toBe('blocked');
+    expect(code('x'.repeat(41))).toBe('too_long');
+    expect(checkNote('  hi​   there \n ', filter)).toEqual({ ok: true, note: 'hi there' });
+  });
+});

@@ -36,6 +36,13 @@
           <div id="tagList" class="tags"></div>
           <input id="interestInput" type="text" maxlength="24" placeholder="music, gaming, movies…" autocomplete="off" enterkeyhint="done">
         </div>
+        <label for="noteInput" class="label note-label">Your note <span class="muted">(optional – the stranger sees it when the chat starts)</span></label>
+        <div class="note-box">
+          <input id="noteInput" type="text" maxlength="40" placeholder="e.g. Here to talk cricket 🏏" autocomplete="off" enterkeyhint="go">
+          <span id="noteCount" class="note-count muted">0/40</span>
+        </div>
+        <p id="noteError" class="error hidden" role="alert"></p>
+        <p class="tiny muted note-rules">No ages under 18, usernames, phone numbers or links. Notes break the rules → reported like messages.</p>
         <button id="startBtn" class="btn btn-primary btn-lg">Start chatting</button>
         <p class="tiny muted">By starting, you confirm you are 18+ and agree to the <a href="/terms">Terms</a> and <a href="/guidelines">Community Guidelines</a>.</p>
       </div>
@@ -131,9 +138,10 @@
         <option value="other">💬 Other</option>
       </select>
       <textarea id="feedbackText" minlength="3" maxlength="2000" rows="5" required placeholder="What's on your mind?"></textarea>
+      <p id="feedbackError" class="error hidden" role="alert"></p>
       <div class="modal-actions">
         <button type="button" class="btn" data-close>Cancel</button>
-        <button type="submit" class="btn btn-primary">Send</button>
+        <button type="submit" class="btn btn-primary" id="feedbackSend">Send</button>
       </div>
     </form>
   </dialog>

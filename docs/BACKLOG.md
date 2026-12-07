@@ -1,0 +1,107 @@
+# Improvement backlog
+
+✅ = fixed in Phase A (branch `claude/phase-a-fixes`) · 🟡 = partly fixed · everything else is open.
+
+Collected while building and testing v2. Fix in the next round.
+
+## Moderation and safety
+1. ✅ **Dismissed reports still count toward escalation.** Two reports that were both dismissed still trigger a 15-minute cooldown. Dismissing should remove the report from the reported user's count.
+2. ✅ **No way to lift the 24-hour pair block** from the admin panel. Add a "Dismiss + unblock pair" action for false reports and tests.
+3. ✅ **Ban appeals aren't linked to the ban.** Appeals arrive in Feedback with no visible user or ban, so a moderator can't tell which ban to lift. Show the IP hash on appeals, and add an Unban button next to them.
+4. **No moderator audit log** of who banned or dismissed what, and when. Needed once there's more than one moderator.
+5. ✅ Moderator notes are typed into a browser `prompt()` popup. Replace it with a proper form.
+6. Changes to the blocked-terms file need an app restart. Reload it automatically.
+
+## Chat experience
+7. ✅ **Reporting after your own skip is impossible.** Skipping starts the next search right away, which clears the screen and the "Report" button for the previous chat.
+8. ✅ **Readers get disconnected.** The 10-minute idle timer only resets when you type or send. Someone only reading a long conversation gets kicked. It should also reset when the partner sends.
+9. A user whose network changes (e.g. Wi-Fi to mobile data) gets a new IP. With Turnstile on, they see the age gate again mid-session.
+
+## Developer experience (found while testing on Windows)
+10. ✅ README is missing the Windows steps: the PowerShell execution policy fix (or `npm.cmd`), `$env:` syntax, and a warning about running from OneDrive.
+11. Add a one-command local setup: a dev Docker Compose file (Redis plus the app), so there's no separate `docker run redis`.
+12. Add a "share for testing" script that starts the app with the right settings (`TRUST_PROXY_HOPS=1`, a generated strong admin token) together with the Cloudflare tunnel.
+13. Add a dev/test command to reset local data (blocks, reports, bans) instead of `redis-cli FLUSHALL`.
+14. ✅ Dev mode accepts weak admin tokens like `dev-admin-token`, even when the app is exposed through a tunnel. Require a strong token whenever the app isn't on localhost.
+
+## Ops and CI
+15. Terraform has never been validated (blocked here). The first CI run on `main` is its first real check.
+16. Pin the Trivy scanner image version instead of `latest`, and confirm the GitHub Action versions and the Dependabot `docker-compose` setting.
+17. Grafana falls back to the password `change-me` if none is set. Refuse to start without a real one.
+18. Deploys cause about 5 seconds of downtime (no rolling deploy).
+19. If a whole server dies mid-chat, partners on other servers aren't told. This only matters with multiple servers.
+20. One test failed once and never again in 10+ reruns. Watch for flakiness in CI.
+21. ✅ Browser end-to-end tests (`npm run test:e2e`, 5 journeys) run in CI with Playwright.
+
+## Launch blockers (not code)
+22. Brand name and domain. "Anonymous Chat" is a placeholder.
+23. Fill in the Terms and Privacy placeholders, then have a lawyer review them.
+24. Set up the NCMEC / India reporting channels, Turnstile keys, the blocked-terms list, and an uptime monitor.
+25. ✅ **CI security scan fails** on the `cross-spawn` bug inside the npm copy bundled with the Node.js base image (Windows-only, not exploitable here, but it blocks publishing). Fix: remove npm and corepack from the final image.
+
+## Round 2: full code review (2026-12-07)
+
+### Critical bugs
+26. ✅ **Searches dropped on connect.** The server sets up its event handlers only after slow setup steps, so a search sent the instant a user connects is lost. Measured: 51 of 100 dropped locally. The user is stuck on "Looking for someone…" forever.
+27. ✅ **The client gets no answer when a search is refused** (too many skips, an expired session, or a duplicate request), so the spinner runs forever. The server must always reply.
+28. ✅ **The chat session expires after 6 hours connected** with no messages, after which every search is silently ignored (e.g. a tab left open all day).
+29. ✅ **Stale JS/CSS after deploys.** JS and CSS are cached for 1 hour without versioned filenames, so after a deploy users run old JS against the new server and HTML.
+30. ✅ **Admin brute-force limit not enforced.** The failed-login counter is recorded but never checked.
+31. 🟡 **Shared mobile IPs.** Indian carriers put thousands of users behind one shared IPv4 address (CGNAT). A ban, a rate limit, the 6-connection limit or the "never match the same IP" rule then hits innocent strangers. Fix: a device ID combined with IP, and accounts for paying users. *(device ID done; accounts come with payments in Phase C)*
+
+### Medium
+32. ✅ After a skip, a leftover one-time listener can auto-start a search later at a random moment.
+33. ✅ If the Turnstile script loads after the age-gate popup opens, the widget never appears and the user can't continue.
+34. The idle checker queries Redis every 15 s for every idle connected socket, and idle home-page sockets are never disconnected (cost at scale).
+35. The per-IP connection counter can drift (every connect refreshes its expiry) and lock users out for up to an hour.
+36. ✅ `/metrics` is publicly reachable when running without Caddy (e.g. through the tunnel).
+37. ✅ One secret is used for both IP hashing and pass signing. Use separate secrets.
+38. ✅ Each deploy's file sync (`rsync --delete`) wipes emergency edits made to `config/` on the server, which contradicts the runbook.
+39. ✅ `.env.example` turns monitoring on by default, which can run a 1 GB B1s server out of memory.
+40. ✅ The online count on the home page isn't live for first-time visitors.
+41. When Redis fills up (`noeviction`), the whole site goes down. Degrade gracefully and alert earlier.
+42. No staging environment: every merge goes straight to production.
+43. ✅ An orphan session is left behind if a user disconnects during connection setup (minor).
+44. Matching only looks at the first 100 people in the queue. Blocked pairs at the front can starve matching (edge case).
+
+### Product
+45. Hindi/Hinglish UI (translations).
+46. SEO: Open Graph image, sitemap, landing copy.
+47. Funnel analytics: how many people drop off at the age gate, the search, the first message.
+48. PWA service worker (installable app, offline page).
+
+## Monetization and roles (planned, see chat)
+49. Ask for gender and country at onboarding (optional, with "prefer not to say").
+50. Device identity plus optional accounts (Google / phone OTP), required only for purchases.
+51. Coins or passes, entitlements, Razorpay (UPI) and Stripe, refunds, GST invoices.
+52. Gender-filtered matching with fairness controls, plus a trust score (did their gender match what they said).
+53. Admin roles (super admin / moderator / support), 2FA login, audit log.
+54. Super admin dashboards: live sessions by gender, supply vs demand, wait times, revenue.
+56. ✅ Admin: appeals tab, appeals linked to their ban and report, bans link to their report, short colour-coded ids, "Active bans" vs "Bans issued" on the dashboard, unblock pair.
+58. ✅ Admin case queue: compact rows, filters (high priority / appealed / repeat offenders), case screen with sections, earlier reports against the device, child-safety reminder, next case opens after each decision, bans grouped per case.
+59. ✅ Dashboard: live count, needs-attention panel with clickable cases, today tiles with sparklines, 14-day chart per metric with hover, table view.
+60. ✅ Accepting an appeal keeps the 24h pair block; report history (reason/date/outcome, no messages) kept 180 days per device (REPORT_HISTORY_DAYS).
+61. Hourly stats so the dashboard can compare "today so far" with "yesterday at this time".
+62. ✅ Appeals no longer share the 3/day feedback limit (own limit, one per ban); feedback/appeal errors shown inside the dialog; Send disabled while sending.
+63. ✅ Stranger note: optional 40-char line (was 80, shortened) shown to the partner when the chat starts ("Looking for female 24, into music" is fine). Refused: ages under 18, usernames/phone numbers/other apps, links, blocked words. Kept in the report as evidence.
+57. Ban screen could show the user a short reference code to quote in support emails (appeals no longer need it).
+55. AI moderation of every message (automated, no human reading) to make the paid tier safe. When the AI confirms a "sexual" report from the transcript, ban immediately (decided: no instant ban on a single user report before then; re-check whether "sexual" reports should weigh double once there is data).
+
+## Phase B (current): more women, fair matching, private rooms, friends
+Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
+- P1. Onboarding: optional gender and country, with "prefer not to say" (#49).
+- P2. Soft "prefer women/men" setting (free), with a fairness cap so women aren't flooded. Safe mode on by default for women; two-way filter (#52).
+- P3. **Private rooms** (free; brings new users in by invitation).
+  - "Create private room" gives a secret link/code with 128-bit randomness, not guessable.
+  - Exactly 2 seats: the room locks once the second person joins. An optional PIN guards against a leaked link.
+  - Nothing stored. The room expires after it is idle (e.g. 24h) and can be ended by either person.
+  - Same 18+ gate, rate limits and Report button as random chat. A report closes the room.
+- P4. **Friends** (paid to send a request; free to accept).
+  - After a chat, either person can send "Add as friend". It needs both to accept, never one-sided.
+  - Friends get a permanent private room, plus "online now" and a notification when the friend is waiting.
+  - Unfriend or block at any time, which deletes the link.
+  - Needs a durable identity: optional account (#50). Device-only friends are lost if browser data is cleared.
+- P5. Topic rooms (study, music, cricket…) so the site isn't only about dating.
+- P6. Trust score: did the stated gender match what partners reported? Skipping is never punished.
+- P7. Admin roles + 2FA + audit log (#53, #4); super-admin dashboards (#54).
+- After Phase B: payments (#51). Deferred: everything not ✅ above, especially the launch blockers (#22–24, #31) and the first Azure deploy.

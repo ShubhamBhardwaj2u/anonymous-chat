@@ -8,6 +8,7 @@ const els = {
   input: $('input'), send: $('sendBtn'), skip: $('skipBtn'), report: $('reportBtn'), composer: $('composer'),
   note: $('noteInput'), noteCount: $('noteCount'), noteError: $('noteError'),
   genderSeg: $('genderSeg'), country: $('countrySelect'),
+  wantSeg: $('wantSeg'), wantHint: $('wantHint'), onlyRow: $('onlyRow'), onlyCheck: $('onlyCheck'),
   tagList: $('tagList'), tagBox: $('tagBox'), interest: $('interestInput'), start: $('startBtn'),
   ageModal: $('ageModal'), ageForm: $('ageForm'), ageCheck: $('ageCheck'), ageError: $('ageError'),
   reportModal: $('reportModal'), reportForm: $('reportForm'), reportDetails: $('reportDetails'),
@@ -41,7 +42,7 @@ let interests = store.get('interests', []);
 let note = store.get('note', '');
 note = note.slice(0, 40);
 /** Optional "about you": gender 'f' | 'm' | 'x' | '' and an ISO country code or ''. */
-let profile = store.get('profile', { gender: '', country: '' });
+let profile = { gender: '', country: '', want: '', only: false, ...store.get('profile', {}) };
 let soundOn = store.get('sound', true);
 let skipConfirm = false;
 let skipTimer = null;
@@ -158,7 +159,7 @@ function setPhase(p) {
   if (!chatting) hideTyping();
   if (p === 'searching') {
     els.status.replaceChildren(Object.assign(document.createElement('span'), { className: 'spinner' }),
-      interests.length ? `Looking for someone who likes ${interests.join(', ')}…` : 'Looking for someone…');
+      searchingText());
   } else if (p === 'chatting') {
     els.status.textContent = 'Connected to a stranger';
   } else if (p === 'ended') {
@@ -634,6 +635,12 @@ const regionNames = (() => { try { return new Intl.DisplayNames([navigator.langu
 const flag = (cc) => String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0)));
 const countryName = (cc) => { try { return regionNames?.of(cc) || cc; } catch { return cc; } };
 
+function searchingText() {
+  const who = { f: 'a woman', m: 'a man' }[profile.want];
+  const base = who ? `Looking for ${who}${profile.only ? '' : ' first'}` : 'Looking for someone';
+  return interests.length ? `${base} who likes ${interests.join(', ')}…` : `${base}…`;
+}
+
 /** The card at the top of a new chat: who the stranger says they are, their note, shared interests. */
 function introCard({ gender, country, note: theirNote, common }) {
   const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
@@ -675,12 +682,26 @@ function fillCountries() {
   for (const c of codes) if (c !== top) els.country.add(opt(c));
 }
 
-if (els.genderSeg && els.country) {
+if (els.genderSeg && els.country && els.wantSeg) {
   fillCountries();
   if (![...els.country.options].some((o) => o.value === profile.country)) profile.country = '';
   els.country.value = profile.country;
   const checked = els.genderSeg.querySelector(`input[value="${['f', 'm', 'x'].includes(profile.gender) ? profile.gender : ''}"]`);
   if (checked) checked.checked = true;
-  els.genderSeg.addEventListener('change', (e) => { profile = { ...profile, gender: e.target.value }; store.set('profile', profile); });
+  const wantChecked = els.wantSeg.querySelector(`input[value="${['f', 'm'].includes(profile.want) ? profile.want : ''}"]`);
+  if (wantChecked) wantChecked.checked = true;
+  els.onlyCheck.checked = Boolean(profile.only);
+  // "Only" is a safety option for women; for everyone else a preference always relaxes to anyone.
+  const syncWant = () => {
+    const canOnly = profile.gender === 'f' && profile.want !== '';
+    els.onlyRow.classList.toggle('hidden', !canOnly);
+    if (!canOnly) profile.only = false;
+    els.wantHint.classList.toggle('hidden', !profile.want || profile.only);
+    store.set('profile', profile);
+  };
+  syncWant();
+  els.genderSeg.addEventListener('change', (e) => { profile = { ...profile, gender: e.target.value }; syncWant(); });
+  els.wantSeg.addEventListener('change', (e) => { profile = { ...profile, want: e.target.value }; syncWant(); });
+  els.onlyCheck.addEventListener('change', () => { profile = { ...profile, only: els.onlyCheck.checked }; syncWant(); });
   els.country.addEventListener('change', () => { profile = { ...profile, country: els.country.value }; store.set('profile', profile); });
 }

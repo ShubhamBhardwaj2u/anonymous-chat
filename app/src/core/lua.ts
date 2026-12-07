@@ -4,7 +4,8 @@
  * instances can never both grab the same waiting stranger.
  *
  * Key layout (P = REDIS_PREFIX):
- *   P sess:<sid>         HASH  state, ip, dev, tags, partner, chat, since, last, searchStart
+ *   P sess:<sid>         HASH  state, ip, dev, tags, partner, chat, since, last, searchStart,
+ *                              gender, want, only, streak (matching preferences, see SEARCH)
  *   P q:all              ZSET  sockets open to random matching (score = enqueue time)
  *   P q:t:<tag>          ZSET  sockets waiting on an interest tag
  *   P blk:<devA>|<devB>  STR   these two devices must not be matched again (after a report)
@@ -38,8 +39,14 @@ end
 `;
 
 /**
- * ARGV: prefix, sid, now, mode('start'|'retry'), allowRandom, allowSameDevice, chatId, tagsCsv
+ * ARGV: prefix, sid, now, mode('start'|'retry'), allowRandom, allowSameDevice, chatId, tagsCsv, strictMs, fairCap
  * Identity checks use the DEVICE, not the IP: strangers often share one IP (mobile CGNAT).
+ *
+ * Preferences (both sides must accept each other):
+ *  - want (f/m/x or empty) is a soft preference: honoured for the first strictMs of a search, then anyone.
+ *  - only = 1 never relaxes (offered to women only: "women only").
+ *  - Fairness: someone matched fairCap times in a row with people who sought out their gender
+ *    (and whom they did not seek) is shielded from such matches until their own search relaxes.
  * Returns: {'missing'} | {'invalid'} | {'queued'} | {'matched', partnerSid, commonTagsCsv}
  */
 export const SEARCH = `${COMMON}
@@ -51,9 +58,11 @@ local sameDevice = ARGV[6] == '1'
 local chatId = ARGV[7]
 local tagsCsv = ARGV[8]
 local tags = split(tagsCsv)
+local strictMs = tonumber(ARGV[9]) or 0
+local fairCap = tonumber(ARGV[10]) or 0
 local skey = P .. 'sess:' .. sid
 
-local me = redis.call('HMGET', skey, 'state', 'ip', 'last', 'dev')
+local me = redis.call('HMGET', skey, 'state', 'ip', 'last', 'dev', 'gender', 'want', 'only', 'searchStart', 'streak')
 if not me[1] then return {'missing'} end
 if mode == 'start' then
   if me[1] ~= 'IDLE' then return {'invalid'} end
@@ -64,21 +73,34 @@ end
 local myIp = me[2]
 local myLast = me[3]
 local myDev = me[4]
+local function prof(g, w, o, st, k)
+  return { g = g or '', w = w or '', o = o or '', st = tonumber(st) or now, k = tonumber(k) or 0 }
+end
+local myProf = prof(me[5], me[6], me[7], mode == 'start' and now or me[8], me[9])
+-- Was a sought out by b (b wants a's gender, a does not want b's)?
+local function chased(a, b) return b.w ~= '' and b.w == a.g and a.w ~= b.g end
+local function accepts(a, b)
+  local relaxed = strictMs <= 0 or (now - a.st) >= strictMs
+  if a.w ~= '' and b.g ~= a.w and (a.o == '1' or not relaxed) then return false end
+  if fairCap > 0 and a.k >= fairCap and chased(a, b) and not relaxed then return false end
+  return true
+end
 
 local fallback = nil
 local function try(qkey)
   local cands = redis.call('ZRANGE', qkey, 0, 99)
   for _, c in ipairs(cands) do
     if c ~= sid then
-      local o = redis.call('HMGET', P .. 'sess:' .. c, 'state', 'dev', 'last', 'tags', 'ip')
+      local o = redis.call('HMGET', P .. 'sess:' .. c, 'state', 'dev', 'last', 'tags', 'ip', 'gender', 'want', 'only', 'searchStart', 'streak')
+      local op = prof(o[6], o[7], o[8], o[9], o[10])
       if o[1] ~= 'SEARCHING' then
         redis.call('ZREM', qkey, c) -- stale entry (disconnected / already matched)
-      elseif (sameDevice or o[2] ~= myDev) and not isBlocked(myDev, o[2]) then
+      elseif (sameDevice or o[2] ~= myDev) and not isBlocked(myDev, o[2]) and accepts(myProf, op) and accepts(op, myProf) then
         if c == myLast or o[3] == sid then
           -- Avoid instantly re-pairing the same two people, unless nobody else is around.
-          if not fallback then fallback = {c, o[2], o[4], o[5]} end
+          if not fallback then fallback = {c, o[2], o[4], o[5], op} end
         else
-          return {c, o[2], o[4], o[5]}
+          return {c, o[2], o[4], o[5], op}
         end
       end
     end
@@ -100,7 +122,7 @@ if not found then
   return {'queued'}
 end
 
-local partner, pDev, pTags, pIp = found[1], found[2], found[3], found[4]
+local partner, pDev, pTags, pIp, pProf = found[1], found[2], found[3], found[4], found[5]
 dequeue(partner, pTags)
 dequeue(sid, tagsCsv)
 
@@ -109,8 +131,11 @@ local mine = {}
 for _, t in ipairs(tags) do mine[t] = true end
 for _, t in ipairs(split(pTags)) do if mine[t] then common[#common + 1] = t end end
 
-redis.call('HSET', skey, 'state', 'CONNECTED', 'partner', partner, 'chat', chatId, 'since', now)
-redis.call('HSET', P .. 'sess:' .. partner, 'state', 'CONNECTED', 'partner', sid, 'chat', chatId, 'since', now)
+-- Fairness streak: how many chats in a row someone was sought out for their gender.
+local myStreak = chased(myProf, pProf) and myProf.k + 1 or 0
+local pStreak = chased(pProf, myProf) and pProf.k + 1 or 0
+redis.call('HSET', skey, 'state', 'CONNECTED', 'partner', partner, 'chat', chatId, 'since', now, 'streak', myStreak)
+redis.call('HSET', P .. 'sess:' .. partner, 'state', 'CONNECTED', 'partner', sid, 'chat', chatId, 'since', now, 'streak', pStreak)
 redis.call('HSET', P .. 'chat:' .. chatId, 'a', sid, 'b', partner, 'ipA', myIp, 'ipB', pIp, 'devA', myDev, 'devB', pDev, 'start', now, 'last', now)
 redis.call('EXPIRE', P .. 'chat:' .. chatId, 86400)
 return {'matched', partner, table.concat(common, ',')}

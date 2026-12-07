@@ -39,7 +39,9 @@ backup, and change the DNS record. Nothing in the app knows which cloud it is on
    without a valid pass, so bots can't skip the gate by talking to the socket directly.
 2. **Search.** Client emits `search {interests, note, profile: {gender, country}}`. The note is checked
    (`core/note.ts`) and gender/country are validated (`core/profile.ts`; anything invalid = "not said").
-   They are kept only in the session hash, copied to the chat for evidence, and shown to the partner at match time. The `SEARCH` Lua script (in `app/src/core/lua.ts`)
+   They are kept only in the session hash, copied to the chat for evidence, and shown to the partner at match time.
+   `want`/`only` (who they'd like to meet) are never shown; SEARCH uses them so both sides must accept each other,
+   strictly for `PREF_STRICT_SECONDS`, then anyone (unless a woman chose "only"), with a fairness streak cap. The `SEARCH` Lua script (in `app/src/core/lua.ts`)
    runs atomically inside Redis: it looks for a waiting stranger who shares an interest, isn't
    the same device, isn't someone this user reported, and isn't the person they just skipped. If it finds one,
    both are paired in the same atomic step, so two replicas can never grab the same stranger.

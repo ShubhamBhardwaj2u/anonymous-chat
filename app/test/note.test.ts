@@ -47,10 +47,19 @@ describe('stranger notes', () => {
 describe('parseProfile', () => {
   it('keeps valid values and turns anything else into "not said"', async () => {
     const { parseProfile } = await import('../src/core/profile.js');
-    expect(parseProfile({ gender: 'm', country: ' gb ' })).toEqual({ gender: 'm', country: 'GB' });
-    expect(parseProfile({ gender: 'x', country: 'EU' })).toEqual({ gender: 'x', country: '' });
-    expect(parseProfile({ gender: 'female', country: 'QQ' })).toEqual({ gender: '', country: '' });
-    expect(parseProfile(undefined)).toEqual({ gender: '', country: '' });
-    expect(parseProfile('f')).toEqual({ gender: '', country: '' });
+    const none = { gender: '', country: '', want: '', only: false };
+    expect(parseProfile({ gender: 'm', country: ' gb ', want: 'f' })).toEqual({ gender: 'm', country: 'GB', want: 'f', only: false });
+    expect(parseProfile({ gender: 'x', country: 'EU' })).toEqual({ ...none, gender: 'x' });
+    expect(parseProfile({ gender: 'female', country: 'QQ', want: 'women' })).toEqual(none);
+    expect(parseProfile(undefined)).toEqual(none);
+    expect(parseProfile('f')).toEqual(none);
+  });
+
+  it('lets only women make a preference strict', async () => {
+    const { parseProfile } = await import('../src/core/profile.js');
+    expect(parseProfile({ gender: 'f', want: 'f', only: true }).only).toBe(true);
+    expect(parseProfile({ gender: 'm', want: 'f', only: true }).only).toBe(false);
+    expect(parseProfile({ gender: '', want: 'f', only: true }).only).toBe(false);
+    expect(parseProfile({ gender: 'f', want: '', only: true }).only).toBe(false);
   });
 });

@@ -228,6 +228,8 @@ export class ChatService {
       tags,
       allowRandom: tags.length === 0 || this.cfg.INTEREST_FALLBACK_SECONDS === 0,
       allowSameDevice: this.cfg.ALLOW_SAME_DEVICE_MATCH,
+      strictMs: this.cfg.PREF_STRICT_SECONDS * 1000,
+      fairCap: this.cfg.FAIR_STREAK_CAP,
     };
     const profile = parseProfile((payload as { profile?: unknown } | undefined)?.profile);
     const saveIntro = () => Promise.all([this.store.setNote(socket.id, note.note), this.store.setProfile(socket.id, profile)]);
@@ -251,15 +253,22 @@ export class ChatService {
 
     if (res.kind === 'matched') return this.onMatched(socket.id, res.partner, res.common);
 
-    if (tags.length && this.cfg.INTEREST_FALLBACK_SECONDS > 0) {
+    // Search again later: interests fall back to anyone, and a gender preference relaxes after its strict window
+    // (a waiting user is only looked at when someone else searches, so the retry is what relaxes it).
+    const relaxAt = data.searchStartedAt + opts.strictMs + 250;
+    const retryIn = (ms: number, notice: boolean) => {
       data.fallbackTimer = setTimeout(() => {
         void (async () => {
           const retry = await this.store.search(socket.id, { ...opts, mode: 'retry', allowRandom: true });
-          if (retry.kind === 'matched') await this.onMatched(socket.id, retry.partner, retry.common);
-          else if (retry.kind === 'queued') socket.emit('notice', { code: 'fallback', message: 'No one with your interests right now. Looking for anyone…' });
+          if (retry.kind === 'matched') return this.onMatched(socket.id, retry.partner, retry.common);
+          if (retry.kind !== 'queued') return;
+          if (notice) socket.emit('notice', { code: 'fallback', message: 'No one with your interests right now. Looking for anyone…' });
+          if (relaxAt > Date.now()) retryIn(relaxAt - Date.now(), false);
         })().catch((err) => this.log.error({ err }, 'fallback search failed'));
-      }, this.cfg.INTEREST_FALLBACK_SECONDS * 1000);
-    }
+      }, ms);
+    };
+    if (tags.length && this.cfg.INTEREST_FALLBACK_SECONDS > 0) retryIn(this.cfg.INTEREST_FALLBACK_SECONDS * 1000, true);
+    else if (opts.strictMs > 0) retryIn(relaxAt - Date.now(), false);
   }
 
   private async onMatched(sid: string, partner: string, common: string[]): Promise<void> {

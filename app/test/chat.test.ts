@@ -229,6 +229,70 @@ describe('matching and messaging', () => {
     expect(days[0].byGender).toEqual({ f: 1, m: 0, x: 0, u: 1 });
   });
 
+  describe('gender preferences', () => {
+    const P = (gender: string, want = '', only = false) => ({ profile: { gender, want, only } });
+    const matchedWithin = (s: Awaited<ReturnType<typeof client>>, ms: number) =>
+      Promise.race([once(s, 'matched').then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
+
+    it('prefers the wanted gender first, then relaxes to anyone', async () => {
+      const { port } = await boot({ PREF_STRICT_SECONDS: '1' });
+      const woman = await client(port);
+      woman.emit('search', P('f'));
+      await once(woman, 'searching');
+      const seeker = await client(port);
+      const hit = once(seeker, 'matched');
+      seeker.emit('search', P('m', 'f'));
+      await hit; // a woman is waiting: matched at once
+
+      const man = await client(port);
+      man.emit('search', P('m'));
+      await once(man, 'searching');
+      const seeker2 = await client(port);
+      const early = matchedWithin(seeker2, 600);
+      seeker2.emit('search', P('m', 'f'));
+      expect(await early).toBe(false); // only a man is waiting: not yet
+      expect(await matchedWithin(seeker2, 2000)).toBe(true); // after the strict second: anyone
+    });
+
+    it('never matches a woman who chose "only" with someone else, even after the strict window', async () => {
+      const { port } = await boot({ PREF_STRICT_SECONDS: '1' });
+      const woman = await client(port);
+      woman.emit('search', P('f', 'f', true));
+      await once(woman, 'searching');
+      const man = await client(port);
+      const m = matchedWithin(man, 2000);
+      man.emit('search', P('m'));
+      expect(await m).toBe(false);
+      const other = await client(port);
+      const w = once(woman, 'matched');
+      other.emit('search', P('f'));
+      await w;
+    });
+
+    it('shields a woman after a streak of men who sought out women', async () => {
+      const { port } = await boot({ PREF_STRICT_SECONDS: '2', FAIR_STREAK_CAP: '1' });
+      const woman = await client(port);
+      const m1 = await client(port);
+      m1.emit('search', P('m', 'f'));
+      await once(m1, 'searching');
+      const first = once(woman, 'matched');
+      woman.emit('search', P('f'));
+      await first; // streak 1 = cap
+      woman.emit('leave');
+      await once(woman, 'ended');
+      const m2 = await client(port);
+      m2.emit('search', P('m', 'f'));
+      await once(m2, 'searching');
+      const shielded = matchedWithin(woman, 700);
+      woman.emit('search', P('f'));
+      expect(await shielded).toBe(false); // not handed straight to the next seeker
+      const anyone = await client(port);
+      const fair = once(anyone, 'matched');
+      anyone.emit('search', P('m')); // a man with no preference is fine
+      await fair;
+    });
+  });
+
   it('refuses a note with an under-18 age or contact details, before searching', async () => {
     const { port } = await boot();
     const a = await client(port);

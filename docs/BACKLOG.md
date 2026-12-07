@@ -93,7 +93,12 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
   - Shown to the stranger at match time ("Stranger: 👩 Woman · 🇮🇳 India") and kept in reports.
   - Searches are counted per gender per day, and the admin dashboard has a "Women %" tile.
   - The browser's country is suggested first, but nothing is pre-selected.
-- P2. Soft "prefer women/men" setting (free), with a fairness cap so women aren't flooded. Safe mode on by default for women; two-way filter (#52).
+- P2. ✅ "I'd like to meet: Anyone / Women / Men" (free).
+  - Strict for the first PREF_STRICT_SECONDS (10), then anyone. Both sides must accept each other.
+  - Women can tick "only this choice" so it never relaxes.
+  - Fairness: after FAIR_STREAK_CAP (3) chats in a row with people who sought out her gender, she is shielded from such seekers for one search window.
+  - Still to do (P2b): safe mode on by default for women (first messages can't be sexual; her reports reviewed first).
+  - Known limit: self-declared gender can be faked to get "women only" matches; the P6 trust score addresses this.
 - P3. **Private rooms** (free; brings new users in by invitation).
   - "Create private room" gives a secret link/code with 128-bit randomness, not guessable.
   - Exactly 2 seats: the room locks once the second person joins. An optional PIN guards against a leaked link.

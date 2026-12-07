@@ -45,6 +45,10 @@ const schema = z.object({
 
   /** Seconds an interest-tag search waits before falling back to random matching. */
   INTEREST_FALLBACK_SECONDS: z.coerce.number().int().min(0).default(10),
+  /** How long a "prefer women/men" choice is strict before anyone is allowed (0 = always anyone). */
+  PREF_STRICT_SECONDS: z.coerce.number().int().min(0).default(10),
+  /** After this many chats in a row with people who sought out their gender, a user is shielded for one search window. */
+  FAIR_STREAK_CAP: z.coerce.number().int().min(0).default(3),
   /** Seconds a search may stay unmatched before it is cancelled. */
   SEARCH_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(300),
   /** Seconds of total silence in a chat before it is closed. */

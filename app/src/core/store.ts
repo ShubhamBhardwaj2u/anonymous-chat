@@ -4,7 +4,7 @@ import { LEAVE, SEARCH } from './lua.js';
 import type { Gender, Profile } from './profile.js';
 
 /** What a user shows strangers at match time. */
-export interface Intro extends Profile {
+export interface Intro extends Pick<Profile, 'gender' | 'country'> {
   note: string;
 }
 
@@ -155,7 +155,7 @@ export class Store {
 
   /** Gender/country shown to the next stranger ('' = not said). */
   async setProfile(sid: string, p: Profile): Promise<void> {
-    await this.redis.hset(this.k('sess', sid), 'gender', p.gender, 'country', p.country);
+    await this.redis.hset(this.k('sess', sid), 'gender', p.gender, 'country', p.country, 'want', p.want, 'only', p.only ? '1' : '');
   }
 
   /** What this socket shows to strangers: note, gender and country. */
@@ -176,7 +176,7 @@ export class Store {
 
   async search(
     sid: string,
-    opts: { mode: 'start' | 'retry'; allowRandom: boolean; allowSameDevice: boolean; tags: string[] },
+    opts: { mode: 'start' | 'retry'; allowRandom: boolean; allowSameDevice: boolean; tags: string[]; strictMs?: number; fairCap?: number },
   ): Promise<SearchResult> {
     const chatId = randomUUID();
     const res = (await this.redis.eval(
@@ -190,6 +190,8 @@ export class Store {
       opts.allowSameDevice ? '1' : '0',
       chatId,
       opts.tags.join(','),
+      opts.strictMs ?? 0,
+      opts.fairCap ?? 0,
     )) as string[];
     if (res[0] === 'matched') {
       return { kind: 'matched', partner: res[1]!, chatId, common: res[2] ? res[2].split(',') : [] };

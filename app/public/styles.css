@@ -258,3 +258,11 @@ body.in-chat .footer { display: none; }
 .prefs .country { margin-top: 0; }
 .prefs .note-box { margin: 0; }
 .prefs .want-hint { margin: 6px 0 0; }
+.prefs > * { min-width: 0; }
+.prefs .country { width: 100%; max-width: 100%; text-overflow: ellipsis; }
+.prefs .only-row { margin-top: 8px; }
+@media (max-width: 440px) {
+  .prefs { grid-template-columns: 1fr; gap: 4px; }
+  .prefs .pref-label { padding-top: 8px; }
+  .seg label > span { padding: 6px 11px; font-size: .9rem; }
+}

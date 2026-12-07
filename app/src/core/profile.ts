@@ -13,6 +13,8 @@ export interface Profile {
   want: Gender;
   /** Never relax the preference. Only women may set it ("women only" / "men only" safety option). */
   only: boolean;
+  /** Safe mode: explicit messages from strangers are hidden. On by default for women (set by the browser). */
+  safe: boolean;
 }
 
 const regionNames = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'none' });
@@ -25,11 +27,11 @@ export function isCountry(code: string): boolean {
 
 /** Never fails: anything invalid becomes "not said". */
 export function parseProfile(raw: unknown): Profile {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as { gender?: unknown; country?: unknown; want?: unknown; only?: unknown };
+  const r = (raw && typeof raw === 'object' ? raw : {}) as { gender?: unknown; country?: unknown; want?: unknown; only?: unknown; safe?: unknown };
   const gender = asGender(r.gender);
   const want = asGender(r.want);
   const c = typeof r.country === 'string' ? r.country.trim().toUpperCase() : '';
-  return { gender, country: isCountry(c) ? c : '', want, only: r.only === true && gender === 'f' && want !== '' };
+  return { gender, country: isCountry(c) ? c : '', want, only: r.only === true && gender === 'f' && want !== '', safe: r.safe === true };
 }
 
 function asGender(v: unknown): Gender {

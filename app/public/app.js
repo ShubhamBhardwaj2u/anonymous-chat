@@ -24,6 +24,7 @@ const ERRORS = {
   link: 'Links are blocked at the start of a chat (anti-spam). Try again in a bit.',
   duplicate: 'Please don\'t repeat the same message.',
   blocked_term: 'This message breaks the rules and was not sent.',
+  safe_mode: 'Not delivered: this stranger has safe mode on. Keep it respectful.',
   empty: 'Empty message.',
   server_error: 'Something went wrong. Please try again.',
 };
@@ -43,7 +44,7 @@ let interests = store.get('interests', []);
 let note = store.get('note', '');
 note = note.slice(0, 40);
 /** Optional "about you": gender 'f' | 'm' | 'x' | '' and an ISO country code or ''. */
-let profile = { gender: '', country: '', want: '', only: false, ...store.get('profile', {}) };
+let profile = { gender: '', country: '', want: '', only: false, safe: undefined, ...store.get('profile', {}) };
 let soundOn = store.get('sound', true);
 let skipConfirm = false;
 let skipTimer = null;
@@ -336,7 +337,7 @@ function connect() {
     autoNext = false;
     setPhase('chatting');
     els.messages.append(introCard({ gender, country, note: theirNote, common }));
-    sys('🛡️ Don\'t share personal info · Esc to skip', { small: true });
+    sys(safeOn() ? '🛡️ Safe mode on · Don\'t share personal info · Esc to skip' : '🛡️ Don\'t share personal info · Esc to skip', { small: true });
     scrollDown(true);
     beep(880);
     if (document.hidden) setUnread(unread + 1);
@@ -367,6 +368,7 @@ function connect() {
       : reason === 'idle' ? 'Chat closed due to inactivity.'
       : reason === 'report' ? 'Reported. Thanks for keeping the community safe – you won\'t be matched again.'
       : reason === 'banned' ? 'Chat ended.'
+      : reason === 'safe' ? '🛡️ Safe mode ended the chat: the stranger kept sending explicit messages. You won\'t be matched with them again.'
       : by === 'you' ? 'You left the chat.'
       : 'Stranger has disconnected.';
     if (reason === 'restart') { resumeOnReconnect = true; sys(text); return; }
@@ -430,7 +432,7 @@ function search() {
       actions: [{ label: '⚑ Report them', cls: 'btn', onClick: (e) => { e.target.closest('.sys')?.remove(); openReport('previous'); } }],
     });
   }
-  socket.emit('search', { interests, note, profile, account: account?.token });
+  socket.emit('search', { interests, note, profile: { ...profile, safe: safeOn() }, account: account?.token });
 }
 
 function goHome() {
@@ -701,7 +703,12 @@ if (els.genderSeg && els.country && els.wantSeg) {
   if (wantChecked) wantChecked.checked = true;
   els.onlyCheck.checked = Boolean(profile.only);
   // "Only" is a safety option for women; for everyone else a preference always relaxes to anyone.
+  els.safeCheck = $('safeCheck');
+  els.safeCheck.addEventListener('change', () => { profile = { ...profile, safe: els.safeCheck.checked }; store.set('profile', profile); });
   const syncWant = () => {
+    // Safe mode: offered to women, on unless they switched it off.
+    $('safeRow').classList.toggle('hidden', profile.gender !== 'f');
+    els.safeCheck.checked = safeOn();
     const canOnly = profile.gender === 'f' && profile.want !== '';
     els.onlyRow.classList.toggle('hidden', !canOnly);
     if (!canOnly) profile.only = false;
@@ -753,6 +760,11 @@ if (els.genderSeg && els.country && els.wantSeg) {
 
 /** { token, plus } or null */
 let account = store.get('account', null);
+/** Safe mode is on by default for women; they can switch it off. */
+function safeOn() {
+  return profile.gender === 'f' && profile.safe !== false;
+}
+
 /** Only "meet women" is Plus, and it is free for women. */
 const plusLocked = () => Boolean(config.preferenceNeedsPlus) && profile.gender !== 'f' && !account?.plus;
 

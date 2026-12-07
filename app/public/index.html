@@ -39,11 +39,14 @@
         </div>
         <div class="prefs">
           <span class="pref-label" id="genderLbl">I am</span>
+          <div>
           <div class="seg" id="genderSeg" role="radiogroup" aria-labelledby="genderLbl">
             <label><input type="radio" name="gender" value="f"><span>👩 Woman</span></label>
             <label><input type="radio" name="gender" value="m"><span>👨 Man</span></label>
             <label><input type="radio" name="gender" value="x"><span>🧑 Other</span></label>
             <input type="radio" name="gender" value="" hidden aria-hidden="true">
+          </div>
+            <label id="safeRow" class="only-row hidden"><input type="checkbox" id="safeCheck"> <span>🛡️ Safe mode <span class="muted">– hide explicit messages</span></span></label>
           </div>
           <span class="pref-label" id="wantLbl">Meet</span>
           <div>

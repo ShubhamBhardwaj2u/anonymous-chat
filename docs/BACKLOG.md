@@ -97,8 +97,12 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
   - Strict for the first PREF_STRICT_SECONDS (10), then anyone. Both sides must accept each other.
   - Women can tick "only this choice" so it never relaxes.
   - Fairness: after FAIR_STREAK_CAP (3) chats in a row with people who sought out her gender, she is shielded from such seekers for one search window.
-  - Still to do (P2b): safe mode on by default for women (first messages can't be sexual; her reports reviewed first).
   - Known limit: self-declared gender can be faked to get "women only" matches; the P6 trust score addresses this.
+- P2b. ✅ Safe mode: on by default for women (checkbox under "I am").
+  - Explicit messages (built-in English/Hinglish list, catches disguises like s3xy and n.u.d.e.s) are not delivered. She sees "Safe mode hid an explicit message"; the sender is told it wasn't delivered.
+  - After 3 such messages the chat ends for her and the pair is blocked for 24h.
+  - Reports from women get high priority.
+  - Later: let operators extend the word list from a file, and add AI moderation (#55).
 - P2c. ✅ Plus + Google sign-in.
   - Only "Meet women" needs Plus, and it stays free for women. "Meet men" is free for everyone (men are not the scarce side).
   - The Plus dialog shows plans: 1 day ₹29, 1 week ₹79, 1 month ₹199. These are placeholder prices until payments (#51), and the plan choice isn't used yet. Free for everyone signed in during the beta (`PLUS_FREE_WITH_ACCOUNT`).

@@ -8,6 +8,7 @@ import { metrics } from '../core/metrics.js';
 import { checkNote } from '../core/note.js';
 import { readAccount, readPass } from '../core/pass.js';
 import { parseProfile } from '../core/profile.js';
+import { isExplicit } from '../core/safe.js';
 import {
   REPORT_REASONS,
   SEVERE_REASONS,
@@ -20,13 +21,15 @@ import {
   type TranscriptLine,
 } from '../core/store.js';
 
-type EndReason = 'skip' | 'disconnect' | 'idle' | 'report' | 'banned' | 'filter' | 'restart';
+type EndReason = 'skip' | 'disconnect' | 'idle' | 'report' | 'banned' | 'filter' | 'restart' | 'safe';
 
 interface SocketData {
   ip: string;
   dev: string;
   tags: string[];
   recent: string[];
+  /** Explicit messages hidden by the partner's safe mode, in this chat. */
+  safeStrikes?: { chat: string; n: number };
   msgTimes: number[];
   lastTyping: number;
   lastActive: number;
@@ -49,6 +52,8 @@ const ESCALATION_MINUTES = [0, 0, 15, 60, 360, 1440];
 
 /** Refresh the Redis session TTL at most this often per socket. */
 const TOUCH_EVERY_MS = 60_000;
+/** Explicit messages a safe-mode user is spared before the chat is ended for them. */
+const SAFE_STRIKES_TO_END = 3;
 
 type ChatRecord = NonNullable<Awaited<ReturnType<Store['getChat']>>>;
 /** One side's intro (note, gender, country) as stored with the chat. */
@@ -320,7 +325,7 @@ export class ChatService {
     metrics.chatDuration.observe((Date.now() - res.since) / 1000);
     this.io.to(sid).emit('ended', { by: 'you', reason });
     // Never tell the reported person they were reported: it invites retaliation.
-    const partnerReason = reason === 'report' || reason === 'filter' || reason === 'banned' ? 'skip' : reason;
+    const partnerReason = reason === 'report' || reason === 'filter' || reason === 'banned' || reason === 'safe' ? 'skip' : reason;
     this.io.to(res.partner).emit('ended', { by: 'stranger', reason: partnerReason });
   }
 
@@ -354,6 +359,22 @@ export class ChatService {
       return ack({ ok: false, error: verdict.reason });
     }
     data.recent = [...data.recent.slice(-4), verdict.text.toLowerCase()];
+    // Safe mode (on by default for women): explicit messages are not delivered. The word check runs
+    // first, so ordinary messages cost no extra Redis call.
+    if (isExplicit(verdict.text) && (await this.store.isSafe(sess.partner))) {
+      metrics.rejected.inc({ reason: 'safe_mode' });
+      const strikes = data.safeStrikes?.chat === sess.chat ? data.safeStrikes.n + 1 : 1;
+      data.safeStrikes = { chat: sess.chat, n: strikes };
+      if (strikes >= SAFE_STRIKES_TO_END) {
+        // Keeps doing it: end the chat for her, and never pair these two again.
+        const chat = await this.store.getChat(sess.chat);
+        if (chat) await this.store.blockPair(chat.devA, chat.devB);
+        await this.endChat(sess.partner, 'safe');
+      } else {
+        this.io.to(sess.partner).emit('notice', { code: 'safe_hidden', message: '🛡️ Safe mode hid an explicit message.' });
+      }
+      return ack({ ok: false, error: 'safe_mode' });
+    }
     const ts = Date.now();
     await this.store.appendTranscript(sess.chat, socket.id, verdict.text, this.cfg.CHAT_IDLE_TIMEOUT_SECONDS * 2);
     this.io.to(sess.partner).emit('message', { text: verdict.text, ts });
@@ -407,6 +428,7 @@ export class ChatService {
       reportedIp: iAmA ? chat.ipB : chat.ipA,
       reportedDevice: iAmA ? chat.devB : chat.devA,
       reported: introOf(chat, !iAmA),
+      reporterGender: introOf(chat, iAmA).gender,
       chatId,
       reason,
       details,
@@ -444,6 +466,7 @@ export class ChatService {
     reportedIp: string;
     reportedDevice: string;
     reported: Intro;
+    reporterGender?: string;
     chatId: string;
     reason: ReportReason;
     details: string;
@@ -472,7 +495,8 @@ export class ChatService {
         reason: r.reason,
         details: r.details,
         source: r.source,
-        priority: severe || distinct >= 4 || r.source === 'filter' ? 'high' : 'normal',
+        // Reports from women are reviewed first (safe mode promise).
+        priority: severe || distinct >= 4 || r.source === 'filter' || r.reporterGender === 'f' ? 'high' : 'normal',
         reporterIp: r.reporterIp,
         reportedIp: r.reportedIp,
         reporterDevice: r.reporterDevice,

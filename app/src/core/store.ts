@@ -166,7 +166,11 @@ export class Store {
 
   /** Gender/country shown to the next stranger ('' = not said). */
   async setProfile(sid: string, p: Profile): Promise<void> {
-    await this.redis.hset(this.k('sess', sid), 'gender', p.gender, 'country', p.country, 'want', p.want, 'only', p.only ? '1' : '');
+    await this.redis.hset(this.k('sess', sid), 'gender', p.gender, 'country', p.country, 'want', p.want, 'only', p.only ? '1' : '', 'safe', p.safe ? '1' : '');
+  }
+
+  async isSafe(sid: string): Promise<boolean> {
+    return (await this.redis.hget(this.k('sess', sid), 'safe')) === '1';
   }
 
   /** What this socket shows to strangers: note, gender and country. */

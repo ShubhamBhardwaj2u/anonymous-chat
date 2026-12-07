@@ -47,8 +47,8 @@ describe('stranger notes', () => {
 describe('parseProfile', () => {
   it('keeps valid values and turns anything else into "not said"', async () => {
     const { parseProfile } = await import('../src/core/profile.js');
-    const none = { gender: '', country: '', want: '', only: false };
-    expect(parseProfile({ gender: 'm', country: ' gb ', want: 'f' })).toEqual({ gender: 'm', country: 'GB', want: 'f', only: false });
+    const none = { gender: '', country: '', want: '', only: false, safe: false };
+    expect(parseProfile({ gender: 'm', country: ' gb ', want: 'f' })).toEqual({ gender: 'm', country: 'GB', want: 'f', only: false, safe: false });
     expect(parseProfile({ gender: 'x', country: 'EU' })).toEqual({ ...none, gender: 'x' });
     expect(parseProfile({ gender: 'female', country: 'QQ', want: 'women' })).toEqual(none);
     expect(parseProfile(undefined)).toEqual(none);

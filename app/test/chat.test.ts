@@ -293,6 +293,44 @@ describe('matching and messaging', () => {
     });
   });
 
+  describe('safe mode', () => {
+    it('hides explicit messages from a safe-mode user and ends the chat after 3', async () => {
+      const { port } = await boot();
+      const woman = await client(port);
+      const man = await client(port);
+      woman.emit('search', { profile: { gender: 'f', safe: true } });
+      await once(woman, 'searching');
+      const m = once(man, 'matched');
+      man.emit('search', { profile: { gender: 'm' } });
+      await m;
+      await once(woman, 'matched').catch(() => undefined);
+      expect(await emitAck(man, 'message', 'hi there')).toMatchObject({ ok: true });
+      const n = once(woman, 'notice');
+      expect(await emitAck(man, 'message', 'send nudes')).toEqual({ ok: false, error: 'safe_mode' });
+      expect(await n).toMatchObject({ code: 'safe_hidden' });
+      await emitAck(man, 'message', 'u r sexy');
+      const ended = once(woman, 'ended');
+      await emitAck(man, 'message', 's3xy pic bhejo');
+      expect(await ended).toMatchObject({ reason: 'safe' });
+    });
+
+    it('delivers the same message when safe mode is off, and puts women\'s reports first', async () => {
+      const { port } = await boot();
+      const a = await client(port);
+      const b = await client(port);
+      a.emit('search', { profile: { gender: 'f' } });
+      await once(a, 'searching');
+      const got = once(a, 'message');
+      b.emit('search', {});
+      await once(b, 'matched');
+      expect(await emitAck(b, 'message', 'you are sexy')).toMatchObject({ ok: true });
+      await got;
+      await emitAck(a, 'report', { reason: 'harassment' });
+      const [report] = await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json();
+      expect(report.priority).toBe('high');
+    });
+  });
+
   describe('accounts and Plus', () => {
     const signIn = async (port: number, name: string) =>
       (await (await fetch(`http://127.0.0.1:${port}/api/auth/dev`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) })).json()) as { account: string; plus: boolean };

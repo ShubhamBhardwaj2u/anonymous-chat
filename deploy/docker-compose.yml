@@ -117,7 +117,7 @@ services:
     logging: *logging
 
   redis-exporter:
-    image: oliver006/redis_exporter:v1.74.0
+    image: oliver006/redis_exporter:v1.99.0
     profiles: [monitoring]
     restart: unless-stopped
     environment:

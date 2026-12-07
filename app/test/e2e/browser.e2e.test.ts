@@ -177,15 +177,18 @@ describe.skipIf(!pw)('in a real browser', () => {
     expect(await p.locator('#feedbackModal[open]').count()).toBe(1);
   });
 
-  it('a note is shown to the stranger; a forbidden note is explained on the home screen', async () => {
+  it('a note, gender and country are shown to the stranger; a forbidden note is explained on the home screen', async () => {
     await start();
     const a = await stranger();
     const b = await stranger();
     await a.fill('#noteInput', 'Here to talk cricket');
+    await a.click('#genderSeg label:has(input[value="f"])');
+    await a.selectOption('#countrySelect', 'IN');
     await startChat(a);
     await startChat(b);
     await b.waitForSelector('#input:not([disabled])');
     await expect.poll(() => b.locator('#messages').innerText()).toContain('Here to talk cricket');
+    expect(await b.locator('#messages').innerText()).toContain('Stranger: 👩 Woman · 🇮🇳 India');
 
     const c = await stranger();
     await c.fill('#noteInput', 'i am 15');

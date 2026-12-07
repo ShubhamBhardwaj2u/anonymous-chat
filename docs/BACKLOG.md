@@ -89,7 +89,10 @@ Collected while building and testing v2. Fix in the next round.
 
 ## Phase B (current): more women, fair matching, private rooms, friends
 Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
-- P1. Onboarding: optional gender and country, with "prefer not to say" (#49).
+- P1. ✅ Onboarding: optional gender and country, with "prefer not to say" (#49).
+  - Shown to the stranger at match time ("Stranger: 👩 Woman · 🇮🇳 India") and kept in reports.
+  - Searches are counted per gender per day, and the admin dashboard has a "Women %" tile.
+  - The browser's country is suggested first, but nothing is pre-selected.
 - P2. Soft "prefer women/men" setting (free), with a fairness cap so women aren't flooded. Safe mode on by default for women; two-way filter (#52).
 - P3. **Private rooms** (free; brings new users in by invitation).
   - "Create private room" gives a secret link/code with 128-bit randomness, not guessable.

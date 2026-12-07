@@ -37,7 +37,9 @@ backup, and change the DNS record. Nothing in the app knows which cloud it is on
    signed **pass** bound to the user's IP hash and device id, plus a signed **device token** that the
    browser keeps in localStorage and sends back next time. The WebSocket handshake rejects anyone
    without a valid pass, so bots can't skip the gate by talking to the socket directly.
-2. **Search.** Client emits `search {interests}`. The `SEARCH` Lua script (in `app/src/core/lua.ts`)
+2. **Search.** Client emits `search {interests, note, profile: {gender, country}}`. The note is checked
+   (`core/note.ts`) and gender/country are validated (`core/profile.ts`; anything invalid = "not said").
+   They are kept only in the session hash, copied to the chat for evidence, and shown to the partner at match time. The `SEARCH` Lua script (in `app/src/core/lua.ts`)
    runs atomically inside Redis: it looks for a waiting stranger who shares an interest, isn't
    the same device, isn't someone this user reported, and isn't the person they just skipped. If it finds one,
    both are paired in the same atomic step, so two replicas can never grab the same stranger.

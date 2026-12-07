@@ -1,0 +1,28 @@
+/**
+ * Optional "about you" a user shows to strangers: gender and country.
+ * Both are self-declared and may be empty ("prefer not to say").
+ * Phase B uses them for matching preferences and supply/demand stats.
+ */
+export const GENDERS = ['f', 'm', 'x'] as const; // woman, man, other
+export type Gender = (typeof GENDERS)[number] | '';
+
+export interface Profile {
+  gender: Gender;
+  country: string; // ISO 3166-1 alpha-2, e.g. "IN", or ''
+}
+
+const regionNames = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'none' });
+
+/** True for a real two-letter region code (EU, UN and other non-countries are refused). */
+export function isCountry(code: string): boolean {
+  if (!/^[A-Z]{2}$/.test(code) || ['EU', 'EZ', 'UN', 'QO', 'XA', 'XB', 'ZZ'].includes(code)) return false;
+  return regionNames.of(code) !== undefined;
+}
+
+/** Never fails: anything invalid becomes "not said". */
+export function parseProfile(raw: unknown): Profile {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as { gender?: unknown; country?: unknown };
+  const gender = typeof r.gender === 'string' && (GENDERS as readonly string[]).includes(r.gender) ? (r.gender as Gender) : '';
+  const c = typeof r.country === 'string' ? r.country.trim().toUpperCase() : '';
+  return { gender, country: isCountry(c) ? c : '' };
+}

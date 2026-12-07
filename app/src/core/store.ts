@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { LEAVE, SEARCH } from './lua.js';
+import type { Gender, Profile } from './profile.js';
+
+/** What a user shows strangers at match time. */
+export interface Intro extends Profile {
+  note: string;
+}
 
 export type SessionState = 'IDLE' | 'SEARCHING' | 'CONNECTED';
 
@@ -71,6 +77,8 @@ export interface Report {
   resolution?: string;
   /** The note the reported user showed strangers in that chat (their "about me" line). */
   reportedNote?: string;
+  reportedGender?: Gender;
+  reportedCountry?: string;
   /** Appeals filed by the reported user against the ban this report caused. */
   appealIds?: string[];
 }
@@ -145,9 +153,21 @@ export class Store {
     return (await this.redis.hget(this.k('sess', sid), 'note')) ?? '';
   }
 
-  /** Keeps both notes with the chat, so a report shows what the reported user wrote about themselves. */
-  async setChatNotes(chatId: string, noteA: string, noteB: string): Promise<void> {
-    await this.redis.hset(this.k('chat', chatId), 'noteA', noteA, 'noteB', noteB);
+  /** Gender/country shown to the next stranger ('' = not said). */
+  async setProfile(sid: string, p: Profile): Promise<void> {
+    await this.redis.hset(this.k('sess', sid), 'gender', p.gender, 'country', p.country);
+  }
+
+  /** What this socket shows to strangers: note, gender and country. */
+  async getIntro(sid: string): Promise<Intro> {
+    const [note, gender, country] = await this.redis.hmget(this.k('sess', sid), 'note', 'gender', 'country');
+    return { note: note ?? '', gender: (gender ?? '') as Gender, country: country ?? '' };
+  }
+
+  /** Keeps both intros with the chat, so a report shows what the reported user said about themselves. */
+  async setChatIntros(chatId: string, a: Intro, b: Intro): Promise<void> {
+    await this.redis.hset(this.k('chat', chatId),
+      'noteA', a.note, 'noteB', b.note, 'genderA', a.gender, 'genderB', b.gender, 'countryA', a.country, 'countryB', b.country);
   }
 
   async deleteSession(sid: string): Promise<void> {
@@ -212,6 +232,10 @@ export class Store {
     devB: string;
     noteA: string;
     noteB: string;
+    genderA: Gender;
+    genderB: Gender;
+    countryA: string;
+    countryB: string;
     last: number;
   } | null> {
     const h = await this.redis.hgetall(this.k('chat', chatId));
@@ -225,6 +249,10 @@ export class Store {
       devB: h.devB ?? '',
       noteA: h.noteA ?? '',
       noteB: h.noteB ?? '',
+      genderA: (h.genderA ?? '') as Gender,
+      genderB: (h.genderB ?? '') as Gender,
+      countryA: h.countryA ?? '',
+      countryB: h.countryB ?? '',
       last: Number(h.last ?? h.start ?? 0),
     };
   }
@@ -555,7 +583,7 @@ export class Store {
     return new Date(Date.now() - offsetDays * DAY * 1000).toISOString().slice(0, 10);
   }
 
-  async stat(field: 'matches' | 'messages' | 'reports' | 'bans' | 'searches', by = 1): Promise<void> {
+  async stat(field: 'matches' | 'messages' | 'reports' | 'bans' | 'searches' | `searches_${'f' | 'm' | 'x' | 'u'}`, by = 1): Promise<void> {
     const key = this.k('stats', this.today());
     await this.redis.multi().hincrby(key, field, by).expire(key, 400 * DAY).exec();
   }
@@ -582,6 +610,8 @@ export class Store {
         messages: Number(h.messages ?? 0),
         reports: Number(h.reports ?? 0),
         bans: Number(h.bans ?? 0),
+        // Searches by stated gender: women, men, other, unsaid.
+        byGender: { f: Number(h.searches_f ?? 0), m: Number(h.searches_m ?? 0), x: Number(h.searches_x ?? 0), u: Number(h.searches_u ?? 0) },
       });
     }
     return out;

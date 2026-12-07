@@ -211,6 +211,24 @@ describe('matching and messaging', () => {
     expect(report.reportedNote).toBe('Looking for female 24');
   });
 
+  it('shows each stranger the other one\'s gender and country, counts searches by gender, keeps them in a report', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const b = await client(port);
+    const ma = once(a, 'matched');
+    const mb = once(b, 'matched');
+    a.emit('search', { profile: { gender: 'f', country: 'in' } });
+    await once(a, 'searching');
+    b.emit('search', { profile: { gender: 'robot', country: 'XX' } }); // invalid → "not said"
+    expect(await ma).toMatchObject({ gender: '', country: '' });
+    expect(await mb).toMatchObject({ gender: 'f', country: 'IN' });
+    await emitAck(b, 'report', { reason: 'harassment' });
+    const [report] = await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json();
+    expect(report).toMatchObject({ reportedGender: 'f', reportedCountry: 'IN' });
+    const { days } = await (await fetch(`http://127.0.0.1:${port}/api/admin/overview`, { headers: ADMIN })).json();
+    expect(days[0].byGender).toEqual({ f: 1, m: 0, x: 0, u: 1 });
+  });
+
   it('refuses a note with an under-18 age or contact details, before searching', async () => {
     const { port } = await boot();
     const a = await client(port);

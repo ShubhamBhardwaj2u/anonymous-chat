@@ -36,6 +36,16 @@
           <div id="tagList" class="tags"></div>
           <input id="interestInput" type="text" maxlength="24" placeholder="music, gaming, movies…" autocomplete="off" enterkeyhint="done">
         </div>
+        <fieldset class="about">
+          <legend class="label">About you <span class="muted">(optional – shown to the stranger)</span></legend>
+          <div class="seg" id="genderSeg" role="radiogroup" aria-label="Gender">
+            <label><input type="radio" name="gender" value="f"><span>👩 Woman</span></label>
+            <label><input type="radio" name="gender" value="m"><span>👨 Man</span></label>
+            <label><input type="radio" name="gender" value="x"><span>🧑 Other</span></label>
+            <label><input type="radio" name="gender" value=""><span>Prefer not to say</span></label>
+          </div>
+          <select id="countrySelect" class="country" aria-label="Country"><option value="">🌐 Country: prefer not to say</option></select>
+        </fieldset>
         <label for="noteInput" class="label note-label">Your note <span class="muted">(optional – the stranger sees it when the chat starts)</span></label>
         <div class="note-box">
           <input id="noteInput" type="text" maxlength="40" placeholder="e.g. Here to talk cricket 🏏" autocomplete="off" enterkeyhint="go">

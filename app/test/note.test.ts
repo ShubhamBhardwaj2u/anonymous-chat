@@ -43,3 +43,14 @@ describe('stranger notes', () => {
     expect(checkNote('  hi​   there \n ', filter)).toEqual({ ok: true, note: 'hi there' });
   });
 });
+
+describe('parseProfile', () => {
+  it('keeps valid values and turns anything else into "not said"', async () => {
+    const { parseProfile } = await import('../src/core/profile.js');
+    expect(parseProfile({ gender: 'm', country: ' gb ' })).toEqual({ gender: 'm', country: 'GB' });
+    expect(parseProfile({ gender: 'x', country: 'EU' })).toEqual({ gender: 'x', country: '' });
+    expect(parseProfile({ gender: 'female', country: 'QQ' })).toEqual({ gender: '', country: '' });
+    expect(parseProfile(undefined)).toEqual({ gender: '', country: '' });
+    expect(parseProfile('f')).toEqual({ gender: '', country: '' });
+  });
+});

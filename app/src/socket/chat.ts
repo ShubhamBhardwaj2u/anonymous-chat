@@ -7,11 +7,13 @@ import { clientIp, hashIp } from '../core/ip.js';
 import { metrics } from '../core/metrics.js';
 import { checkNote } from '../core/note.js';
 import { readPass } from '../core/pass.js';
+import { parseProfile } from '../core/profile.js';
 import {
   REPORT_REASONS,
   SEVERE_REASONS,
   type Ban,
   type BanTarget,
+  type Intro,
   type ReportReason,
   type Store,
   type TranscriptLine,
@@ -46,6 +48,14 @@ const ESCALATION_MINUTES = [0, 0, 15, 60, 360, 1440];
 
 /** Refresh the Redis session TTL at most this often per socket. */
 const TOUCH_EVERY_MS = 60_000;
+
+type ChatRecord = NonNullable<Awaited<ReturnType<Store['getChat']>>>;
+/** One side's intro (note, gender, country) as stored with the chat. */
+function introOf(c: ChatRecord, sideA: boolean): Intro {
+  return sideA
+    ? { note: c.noteA, gender: c.genderA, country: c.countryA }
+    : { note: c.noteB, gender: c.genderB, country: c.countryB };
+}
 
 export class ChatService {
   readonly nodeId = randomUUID();
@@ -219,12 +229,14 @@ export class ChatService {
       allowRandom: tags.length === 0 || this.cfg.INTEREST_FALLBACK_SECONDS === 0,
       allowSameDevice: this.cfg.ALLOW_SAME_DEVICE_MATCH,
     };
-    await this.store.setNote(socket.id, note.note);
+    const profile = parseProfile((payload as { profile?: unknown } | undefined)?.profile);
+    const saveIntro = () => Promise.all([this.store.setNote(socket.id, note.note), this.store.setProfile(socket.id, profile)]);
+    await saveIntro();
     let res = await this.store.search(socket.id, opts);
     if (res.kind === 'missing') {
       // The Redis session expired (or Redis was restored): rebuild it and retry once.
       await this.store.createSession(socket.id, data.ip, data.dev);
-      await this.store.setNote(socket.id, note.note);
+      await saveIntro();
       res = await this.store.search(socket.id, opts);
     }
     if (res.kind === 'invalid' || res.kind === 'missing') {
@@ -234,6 +246,7 @@ export class ChatService {
       return;
     }
     void this.store.stat('searches');
+    void this.store.stat(`searches_${profile.gender || 'u'}`);
     socket.emit('searching', { interests: tags });
 
     if (res.kind === 'matched') return this.onMatched(socket.id, res.partner, res.common);
@@ -259,12 +272,12 @@ export class ChatService {
     metrics.matches.inc({ kind: common.length ? 'interest' : 'random' });
     void this.store.stat('matches');
     // The partner may be connected to a different instance: the Redis adapter routes it.
-    // Each side sees the other's note. `sid` ran the search, so it is side A of the chat.
-    const [noteA, noteB, sess] = await Promise.all([this.store.getNote(sid), this.store.getNote(partner), this.store.getSession(sid)]);
-    if (sess?.chat) await this.store.setChatNotes(sess.chat, noteA, noteB);
+    // Each side sees the other's note, gender and country. `sid` ran the search, so it is side A of the chat.
+    const [a, b, sess] = await Promise.all([this.store.getIntro(sid), this.store.getIntro(partner), this.store.getSession(sid)]);
+    if (sess?.chat) await this.store.setChatIntros(sess.chat, a, b);
     const at = Date.now();
-    this.io.to(sid).emit('matched', { interests: common, at, note: noteB });
-    this.io.to(partner).emit('matched', { interests: common, at, note: noteA });
+    this.io.to(sid).emit('matched', { interests: common, at, ...b });
+    this.io.to(partner).emit('matched', { interests: common, at, ...a });
     this.log.debug({ interest: common.length > 0 }, 'matched');
   }
 
@@ -375,7 +388,7 @@ export class ChatService {
       reporterSid: socket.id,
       reportedIp: iAmA ? chat.ipB : chat.ipA,
       reportedDevice: iAmA ? chat.devB : chat.devA,
-      reportedNote: iAmA ? chat.noteB : chat.noteA,
+      reported: introOf(chat, !iAmA),
       chatId,
       reason,
       details,
@@ -398,7 +411,7 @@ export class ChatService {
       reporterSid: iAmA ? chat.b : chat.a,
       reportedIp: data.ip,
       reportedDevice: data.dev,
-      reportedNote: iAmA ? chat.noteA : chat.noteB,
+      reported: introOf(chat, iAmA),
       chatId,
       reason: severe ? 'illegal' : 'spam',
       details: `Automatic: matched /${term}/ in message: ${raw.slice(0, 300)}`,
@@ -412,7 +425,7 @@ export class ChatService {
     reporterSid: string;
     reportedIp: string;
     reportedDevice: string;
-    reportedNote: string;
+    reported: Intro;
     chatId: string;
     reason: ReportReason;
     details: string;
@@ -446,7 +459,9 @@ export class ChatService {
         reportedIp: r.reportedIp,
         reporterDevice: r.reporterDevice,
         reportedDevice: r.reportedDevice,
-        ...(r.reportedNote ? { reportedNote: r.reportedNote } : {}),
+        ...(r.reported.note ? { reportedNote: r.reported.note } : {}),
+        ...(r.reported.gender ? { reportedGender: r.reported.gender } : {}),
+        ...(r.reported.country ? { reportedCountry: r.reported.country } : {}),
         chatId: r.chatId,
         distinctReporters24h: distinct,
         autoAction,

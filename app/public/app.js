@@ -7,6 +7,7 @@ const els = {
   online: $('onlineCount'), status: $('statusText'), messages: $('messages'), typing: $('typing'),
   input: $('input'), send: $('sendBtn'), skip: $('skipBtn'), report: $('reportBtn'), composer: $('composer'),
   note: $('noteInput'), noteCount: $('noteCount'), noteError: $('noteError'),
+  genderSeg: $('genderSeg'), country: $('countrySelect'),
   tagList: $('tagList'), tagBox: $('tagBox'), interest: $('interestInput'), start: $('startBtn'),
   ageModal: $('ageModal'), ageForm: $('ageForm'), ageCheck: $('ageCheck'), ageError: $('ageError'),
   reportModal: $('reportModal'), reportForm: $('reportForm'), reportDetails: $('reportDetails'),
@@ -39,6 +40,8 @@ let phase = 'idle';
 let interests = store.get('interests', []);
 let note = store.get('note', '');
 note = note.slice(0, 40);
+/** Optional "about you": gender 'f' | 'm' | 'x' | '' and an ISO country code or ''. */
+let profile = store.get('profile', { gender: '', country: '' });
 let soundOn = store.get('sound', true);
 let skipConfirm = false;
 let skipTimer = null;
@@ -325,7 +328,7 @@ function connect() {
 
   socket.on('searching', () => setPhase('searching'));
 
-  socket.on('matched', ({ interests: common = [], note: theirNote = '' }) => {
+  socket.on('matched', ({ interests: common = [], note: theirNote = '', gender = '', country = '' }) => {
     els.messages.replaceChildren();
     canReportPrevious = false;
     autoNext = false;
@@ -333,6 +336,8 @@ function connect() {
     const parts = ['You\'re now chatting with a random stranger. Say hi!'];
     sys(parts, { strong: true });
     if (common.length) sys(['You both like: ', ...common.map(chip)]);
+    const about = describeProfile(gender, country);
+    if (about) sys(['Stranger: ', about]);
     if (theirNote) {
       const n = document.createElement('span');
       n.className = 'their-note';
@@ -427,7 +432,7 @@ function search() {
       actions: [{ label: '⚑ Report them', cls: 'btn', onClick: (e) => { e.target.closest('.sys')?.remove(); openReport('previous'); } }],
     });
   }
-  socket.emit('search', { interests, note });
+  socket.emit('search', { interests, note, profile });
 }
 
 function goHome() {
@@ -631,3 +636,45 @@ els.theme.addEventListener('click', () => {
     setInterval(poll, 15_000);
   }
 })();
+
+// ---------------------------------------------------------------- about you
+
+const GENDER_LABEL = { f: '👩 Woman', m: '👨 Man', x: '🧑 Other' };
+const regionNames = (() => { try { return new Intl.DisplayNames([navigator.language || 'en'], { type: 'region' }); } catch { return null; } })();
+const flag = (cc) => String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0)));
+const countryName = (cc) => { try { return regionNames?.of(cc) || cc; } catch { return cc; } };
+
+function describeProfile(gender, country) {
+  const parts = [];
+  if (GENDER_LABEL[gender]) parts.push(GENDER_LABEL[gender]);
+  if (/^[A-Z]{2}$/.test(country)) parts.push(`${flag(country)} ${countryName(country)}`);
+  return parts.join(' · ');
+}
+
+function fillCountries() {
+  const codes = [];
+  for (let a = 65; a <= 90; a++) {
+    for (let b = 65; b <= 90; b++) {
+      const cc = String.fromCharCode(a, b);
+      const name = countryName(cc);
+      if (name && name !== cc && !['EU', 'EZ', 'UN', 'QO', 'XA', 'XB', 'ZZ'].includes(cc)) codes.push([cc, name]);
+    }
+  }
+  codes.sort((x, y) => x[1].localeCompare(y[1]));
+  // The country the browser suggests goes first, but nothing is chosen for the user.
+  const guess = (navigator.language || '').split('-')[1]?.toUpperCase();
+  const top = codes.find(([cc]) => cc === guess);
+  const opt = ([cc, name]) => new Option(`${flag(cc)} ${name}`, cc);
+  if (top) els.country.add(opt(top));
+  for (const c of codes) if (c !== top) els.country.add(opt(c));
+}
+
+if (els.genderSeg && els.country) {
+  fillCountries();
+  if (![...els.country.options].some((o) => o.value === profile.country)) profile.country = '';
+  els.country.value = profile.country;
+  const checked = els.genderSeg.querySelector(`input[value="${['f', 'm', 'x'].includes(profile.gender) ? profile.gender : ''}"]`);
+  if (checked) checked.checked = true;
+  els.genderSeg.addEventListener('change', (e) => { profile = { ...profile, gender: e.target.value }; store.set('profile', profile); });
+  els.country.addEventListener('change', () => { profile = { ...profile, country: els.country.value }; store.set('profile', profile); });
+}

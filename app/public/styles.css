@@ -179,6 +179,15 @@ body.in-chat .footer { display: none; }
 .doc th, .doc td { border: 1px solid var(--border); padding: 8px; text-align: left; vertical-align: top; }
 
 /* stranger note */
+.about { border: 0; padding: 0; margin: 14px 0 0; min-width: 0; }
+.about legend { padding: 0; margin-bottom: 8px; }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.seg label { cursor: pointer; }
+.seg input { position: absolute; opacity: 0; pointer-events: none; }
+.seg span { display: inline-block; padding: 7px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); font-size: .92rem; }
+.seg input:checked + span { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--bg)); color: var(--accent); font-weight: 600; }
+.seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.country { margin-top: 8px; width: 100%; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); color: var(--text); font: inherit; padding: 9px 10px; }
 .note-label { margin-top: 14px; }
 .note-box { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); padding: 6px 10px; }
 .note-box:focus-within { border-color: var(--accent); }

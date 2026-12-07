@@ -125,6 +125,7 @@ function reportView(r, actions = null) {
     section('What happened',
       r.details ? el('p', { className: 'quote', textContent: `Reporter wrote: “${r.details}”` }) : null,
       r.reportedNote ? el('p', { className: 'quote', textContent: `Reported user's note to strangers: “${r.reportedNote}”` }) : null,
+      r.reportedGender || r.reportedCountry ? el('p', { className: 'muted', textContent: `Reported user said they are: ${[{ f: 'woman', m: 'man', x: 'other' }[r.reportedGender], r.reportedCountry].filter(Boolean).join(' · ')}` }) : null,
       transcriptView(r)),
     section('What the system did',
       el('p', { className: 'muted', textContent: `${r.autoAction}${r.pairBlocked ? ' · these two are not matched again for 24h' : ''}` })),
@@ -211,7 +212,8 @@ function columnChart(days, key) {
   const values = days.map((d) => Number(d[key] ?? 0));
   const rawMax = Math.max(1, ...values);
   const step = Math.pow(10, Math.floor(Math.log10(rawMax)));
-  const max = Math.ceil(rawMax / step) * step || 1;
+  let max = Math.ceil(rawMax / step) * step || 1;
+  if (max % 2) max += 1; // the middle grid line must be a whole number (no "1, 1" axis)
   const slot = (W - L - R) / values.length;
   const bw = Math.min(24, slot * 0.6);
   const y = (v) => T + (H - T - B) * (1 - v / max);
@@ -308,9 +310,11 @@ async function loadOverview() {
   // Today
   $('kpis').replaceChildren(
     statTile({ label: 'Visitors', value: today.visitors, prev: yesterday.visitors, series: series('visitors'), help: METRICS.visitors.help }),
+    statTile({ label: 'Searches', value: today.searches, prev: yesterday.searches, series: series('searches'), help: METRICS.searches.help }),
     statTile({ label: 'Chats', value: today.matches, prev: yesterday.matches, series: series('matches'), help: METRICS.matches.help }),
     statTile({ label: 'Messages', value: today.messages, prev: yesterday.messages, series: series('messages'), help: METRICS.messages.help }),
     statTile({ label: 'Match rate', value: Math.round(rate(today.matches, today.searches)), prev: Math.round(rate(yesterday.matches, yesterday.searches)), suffix: '%', series: days.map((d) => rate(d.matches, d.searches)), help: 'Chats ÷ searches. Low = people wait or give up.' }),
+    statTile({ label: 'Women', value: Math.round(rate(today.byGender?.f ?? 0, today.searches)), prev: Math.round(rate(yesterday.byGender?.f ?? 0, yesterday.searches)), suffix: '%', series: days.map((d) => rate(d.byGender?.f ?? 0, d.searches)), help: `Share of searches by people who said "woman". Today: ${fmt(today.byGender?.f ?? 0)} women · ${fmt(today.byGender?.m ?? 0)} men · ${fmt(today.byGender?.x ?? 0)} other · ${fmt(today.byGender?.u ?? 0)} not said` }),
     statTile({ label: 'Reports', value: today.reports, prev: yesterday.reports, series: series('reports'), onClick: () => openTab('reports'), help: 'Open the Reports tab' }),
     statTile({ label: 'Reports / 100 chats', value: Number(rate(today.reports, today.matches).toFixed(1)), prev: Number(rate(yesterday.reports, yesterday.matches).toFixed(1)), series: days.map((d) => rate(d.reports, d.matches)), help: 'Safety health. Rising = more abuse or a spam wave.' }),
   );

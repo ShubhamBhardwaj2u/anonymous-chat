@@ -87,7 +87,7 @@ td.actions { white-space: nowrap; }
 /* ------------------------------------------------------------- dashboard */
 .card { background: var(--bg-2); border: 1px solid var(--border); border-radius: 16px; padding: 16px; }
 .dash-top { display: grid; grid-template-columns: minmax(220px, 280px) 1fr; gap: 14px; margin-bottom: 18px; align-items: start; }
-@media (max-width: 760px) { .dash-top { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .dash-top { grid-template-columns: 1fr; } .tiles { grid-template-columns: repeat(2, 1fr); } }
 .live { display: grid; gap: 2px; align-content: start; }
 .live-head { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #16a34a; box-shadow: 0 0 0 0 rgb(22 163 74 / .5); animation: pulse 2s infinite; }
@@ -106,7 +106,7 @@ td.actions { white-space: nowrap; }
 .att.zero b { color: var(--muted); }
 #topCases .case-row { margin-bottom: 6px; padding: 8px 12px; }
 .link-more { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 4px 0; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 18px; }
 .tile { display: grid; gap: 2px; text-align: left; background: var(--bg-2); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; color: var(--text); font: inherit; }
 .tile.link { cursor: pointer; }
 .tile.link:hover { border-color: var(--accent); }

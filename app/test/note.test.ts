@@ -39,7 +39,7 @@ describe('stranger notes', () => {
 
   it('applies the blocked-terms list and the length cap, and cleans whitespace', () => {
     expect(code('this has badword in it')).toBe('blocked');
-    expect(code('x'.repeat(81))).toBe('too_long');
+    expect(code('x'.repeat(41))).toBe('too_long');
     expect(checkNote('  hi​   there \n ', filter)).toEqual({ ok: true, note: 'hi there' });
   });
 });

@@ -38,6 +38,7 @@ let pass = null; // { token, exp }
 let phase = 'idle';
 let interests = store.get('interests', []);
 let note = store.get('note', '');
+note = note.slice(0, 40);
 let soundOn = store.get('sound', true);
 let skipConfirm = false;
 let skipTimer = null;
@@ -512,11 +513,11 @@ function showNoteError(message) {
   if (message) els.note.focus();
 }
 els.note.value = note;
-els.noteCount.textContent = `${note.length}/80`;
+els.noteCount.textContent = `${note.length}/40`;
 els.note.addEventListener('input', () => {
   note = els.note.value;
   store.set('note', note);
-  els.noteCount.textContent = `${note.length}/80`;
+  els.noteCount.textContent = `${note.length}/40`;
   showNoteError('');
 });
 els.note.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); startChat(); } });

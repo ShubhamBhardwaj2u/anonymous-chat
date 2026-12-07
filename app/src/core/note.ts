@@ -9,7 +9,7 @@ import { INVISIBLE_RE, type ContentFilter } from './filter.js';
  *  - carries a link, @handle, phone number or "add me on Insta/Snap/…" (spam and scams move people off-site)
  *  - matches the blocked-terms list
  */
-export const NOTE_MAX_LENGTH = 80;
+export const NOTE_MAX_LENGTH = 40;
 
 export type NoteVerdict =
   | { ok: true; note: string }

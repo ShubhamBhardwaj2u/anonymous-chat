@@ -16,6 +16,10 @@ The owner is a DevOps engineer. Claude acts as architect and manager: decide, ex
 - After finishing anything, give the owner short step-by-step instructions to test it themselves (Windows/PowerShell, local).
 - Keep `docs/BACKLOG.md` current: mark items ✅ when done, and add new ideas or deferred work there.
 
+## Design
+- Minimal and calm: white cards on a soft grey page, small UPPERCASE section labels, big tap targets, segmented controls, switches for on/off, and a coral accent.
+- Keep IDs stable (tests use them). Check 360px, 390px and desktop, in light and dark mode.
+
 ## Where things are
 - `app/`: Node 22 + TypeScript (ESM), Express 5, Socket.IO 4 + Redis. Frontend in `app/public` (plain JS). Tests in `app/test` (vitest; `test/e2e` uses real Chromium).
 - `docs/ARCHITECTURE.md`: design, Redis key map, privacy. `docs/BACKLOG.md`: everything done, planned and deferred.

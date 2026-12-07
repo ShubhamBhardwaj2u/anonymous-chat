@@ -515,7 +515,7 @@ function openReport(target) {
 function showNoteError(message) {
   els.noteError.textContent = message;
   els.noteError.classList.toggle('hidden', !message);
-  if (message) els.note.focus();
+  if (message) { $('moreBox').open = true; els.note.focus(); }
 }
 els.note.value = note;
 els.noteCount.textContent = `${note.length}/40`;
@@ -861,3 +861,15 @@ $('deleteAcctBtn').addEventListener('click', async () => {
   els.plusModal.close();
   toast('Account deleted');
 });
+
+// Summary on the collapsed "Interests, country & note" row, so people see what is set.
+function updateMoreSummary() {
+  const parts = [];
+  if (interests.length) parts.push(interests.join(', '));
+  if (profile.country) parts.push(countryName(profile.country));
+  if (note) parts.push(`“${note}”`);
+  $('moreSummary').textContent = parts.join(' · ') || 'Optional';
+}
+for (const ev of ['input', 'change']) document.getElementById('moreBox').addEventListener(ev, () => setTimeout(updateMoreSummary));
+document.getElementById('tagList').addEventListener('click', () => setTimeout(updateMoreSummary));
+updateMoreSummary();

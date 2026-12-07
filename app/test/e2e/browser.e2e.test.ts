@@ -181,6 +181,7 @@ describe.skipIf(!pw)('in a real browser', () => {
     await start();
     const a = await stranger();
     const b = await stranger();
+    await a.click('#moreBox summary'); // interests, country and note sit in a collapsed section
     await a.fill('#noteInput', 'Here to talk cricket');
     await a.click('#genderSeg label:has(input[value="f"])');
     await a.selectOption('#countrySelect', 'IN');
@@ -191,6 +192,7 @@ describe.skipIf(!pw)('in a real browser', () => {
     expect(await b.locator('#messages').innerText()).toContain('Woman · 🇮🇳 India');
 
     const c = await stranger();
+    await c.click('#moreBox summary');
     await c.fill('#noteInput', 'i am 15');
     await startChat(c);
     await expect.poll(() => c.locator('#noteError').innerText()).toContain('18+');

@@ -1,3 +1,6 @@
+/* The admin keeps the purple accent its charts were checked against. */
+:root { --accent: #6d5efc; --accent-2: #8b7fff; --accent-ink: #5b4bf0; --accent-soft: #efedff; }
+[data-theme="dark"] { --accent: #7c6dff; --accent-2: #9a8fff; --accent-ink: #a99fff; --accent-soft: #23213a; }
 .admin { max-width: 1100px; width: 100%; margin: 0 auto; padding: 20px; flex: 1; }
 .login { max-width: 360px; margin: 60px auto; display: grid; gap: 12px; }
 .login input { padding: 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; }

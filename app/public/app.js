@@ -91,9 +91,9 @@ function addMessage(text, who, ts = Date.now()) {
 }
 
 /** System line. `parts` may include strings and DOM nodes. */
-function sys(parts, { strong = false, actions = [] } = {}) {
+function sys(parts, { strong = false, small = false, actions = [] } = {}) {
   const d = document.createElement('div');
-  d.className = `sys${strong ? ' strong' : ''}`;
+  d.className = `sys${strong ? ' strong' : ''}${small ? ' small' : ''}`;
   for (const p of [].concat(parts)) d.append(p);
   if (actions.length) {
     const a = document.createElement('div');
@@ -333,18 +333,9 @@ function connect() {
     canReportPrevious = false;
     autoNext = false;
     setPhase('chatting');
-    const parts = ['You\'re now chatting with a random stranger. Say hi!'];
-    sys(parts, { strong: true });
-    if (common.length) sys(['You both like: ', ...common.map(chip)]);
-    const about = describeProfile(gender, country);
-    if (about) sys(['Stranger: ', about]);
-    if (theirNote) {
-      const n = document.createElement('span');
-      n.className = 'their-note';
-      n.textContent = `“${theirNote}”`;
-      sys(['📝 Stranger\'s note:', n]);
-    }
-    sys('Stay safe: don\'t share personal info. Press Esc to skip.');
+    els.messages.append(introCard({ gender, country, note: theirNote, common }));
+    sys('🛡️ Don\'t share personal info · Esc to skip', { small: true });
+    scrollDown(true);
     beep(880);
     if (document.hidden) setUnread(unread + 1);
     if (!matchMedia('(pointer: coarse)').matches) els.input.focus();
@@ -639,16 +630,31 @@ els.theme.addEventListener('click', () => {
 
 // ---------------------------------------------------------------- about you
 
-const GENDER_LABEL = { f: '👩 Woman', m: '👨 Man', x: '🧑 Other' };
 const regionNames = (() => { try { return new Intl.DisplayNames([navigator.language || 'en'], { type: 'region' }); } catch { return null; } })();
 const flag = (cc) => String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0)));
 const countryName = (cc) => { try { return regionNames?.of(cc) || cc; } catch { return cc; } };
 
-function describeProfile(gender, country) {
-  const parts = [];
-  if (GENDER_LABEL[gender]) parts.push(GENDER_LABEL[gender]);
-  if (/^[A-Z]{2}$/.test(country)) parts.push(`${flag(country)} ${countryName(country)}`);
-  return parts.join(' · ');
+/** The card at the top of a new chat: who the stranger says they are, their note, shared interests. */
+function introCard({ gender, country, note: theirNote, common }) {
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  const card = mk('div', 'intro');
+  card.setAttribute('role', 'group');
+  card.setAttribute('aria-label', 'New chat');
+  const avatar = mk('div', `intro-avatar g-${gender || 'u'}`, { f: '👩', m: '👨', x: '🧑' }[gender] || '👤');
+  avatar.setAttribute('aria-hidden', 'true');
+  const body = mk('div', 'intro-body');
+  const who = [{ f: 'Woman', m: 'Man', x: 'Other' }[gender], /^[A-Z]{2}$/.test(country) ? `${flag(country)} ${countryName(country)}` : '']
+    .filter(Boolean).join(' · ');
+  body.append(mk('div', 'intro-kicker', 'You\'re chatting with'), mk('div', 'intro-who', who || 'A stranger'));
+  if (theirNote) body.append(mk('p', 'intro-note', `“${theirNote}”`));
+  if (common.length) {
+    const row = mk('div', 'intro-tags', 'You both like');
+    row.append(...common.map(chip));
+    body.append(row);
+  }
+  if (!theirNote && !common.length) body.append(mk('p', 'intro-hint', 'Say hi 👋'));
+  card.append(avatar, body);
+  return card;
 }
 
 function fillCountries() {

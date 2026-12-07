@@ -195,4 +195,20 @@ body.in-chat .footer { display: none; }
 .note-count { font-size: 12px; font-variant-numeric: tabular-nums; }
 .note-rules { margin: 6px 0 0; }
 #noteError { margin: 6px 0 0; }
-.sys .their-note { display: block; margin-top: 2px; font-style: italic; color: var(--text); overflow-wrap: anywhere; }
+.sys.small { font-size: 12.5px; padding-top: 0; }
+.intro { align-self: center; width: min(420px, 100%); display: flex; gap: 14px; align-items: flex-start; margin: 8px 0 4px;
+  padding: 16px 18px; background: var(--bg-2); border: 1px solid var(--border); border-radius: 18px;
+  box-shadow: 0 6px 24px -12px color-mix(in srgb, var(--accent) 35%, transparent); animation: intro-in .25s ease-out; }
+@keyframes intro-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .intro { animation: none; } }
+.intro-avatar { flex: none; width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; font-size: 26px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.intro-avatar.g-f { background: color-mix(in srgb, #e2489c 16%, transparent); }
+.intro-avatar.g-m { background: color-mix(in srgb, #3b82f6 16%, transparent); }
+.intro-body { min-width: 0; flex: 1; }
+.intro-kicker { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; font-weight: 600; }
+.intro-who { font-size: 17px; font-weight: 700; color: var(--text); margin-top: 1px; }
+.intro-note { margin: 8px 0 0; padding: 8px 12px; border-radius: 12px; background: var(--bg); color: var(--text); font-size: 14.5px; overflow-wrap: anywhere; }
+.intro-tags { margin-top: 10px; font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.intro-tags .chip { display: inline-block; background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); border-radius: 999px; padding: 1px 9px; font-weight: 600; font-size: 12.5px; }
+.intro-hint { margin: 6px 0 0; color: var(--muted); font-size: 14px; }

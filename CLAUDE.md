@@ -13,6 +13,7 @@ The owner is a DevOps engineer. Claude acts as architect and manager: decide, ex
 - Never put the owner's personal details (name, email) in code, commits, docs or requests to outside services.
 - No illegal features. Child safety comes first: no under-18 users, no under-18 ages in notes or messages, and reports of minors are handled before anything else.
 - Messages are never stored. Only reports keep a short transcript as evidence.
+- After finishing anything, give the owner short step-by-step instructions to test it themselves (Windows/PowerShell, local).
 - Keep `docs/BACKLOG.md` current: mark items ✅ when done, and add new ideas or deferred work there.
 
 ## Where things are

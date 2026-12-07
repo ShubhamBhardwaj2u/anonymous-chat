@@ -188,7 +188,7 @@ describe.skipIf(!pw)('in a real browser', () => {
     await startChat(b);
     await b.waitForSelector('#input:not([disabled])');
     await expect.poll(() => b.locator('#messages').innerText()).toContain('Here to talk cricket');
-    expect(await b.locator('#messages').innerText()).toContain('Stranger: 👩 Woman · 🇮🇳 India');
+    expect(await b.locator('#messages').innerText()).toContain('Woman · 🇮🇳 India');
 
     const c = await stranger();
     await c.fill('#noteInput', 'i am 15');

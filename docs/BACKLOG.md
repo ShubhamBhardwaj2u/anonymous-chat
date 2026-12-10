@@ -119,6 +119,11 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
     - The chat fits the area above the keyboard, and the header and newest message stay visible.
     - No "Esc" hints on phones.
     - Covered by an e2e test.
+- P2d. **Survive short drops** (found testing on an iPhone).
+  - Problem: phones freeze background tabs and apps, so the connection drops. Today the chat ends at once, so switching to WhatsApp for 30s loses the stranger.
+  - Plan: keep the chat for about 60s after a drop. The partner sees "Stranger's connection dropped, waiting…".
+  - The same browser rejoins with a short-lived, signed resume token, and queued messages are delivered on return (still never stored after the chat).
+  - Ends normally after the grace period. Add tests.
 - P3. **Private rooms** (free; brings new users in by invitation).
   - "Create private room" gives a secret link/code with 128-bit randomness, not guessable.
   - Exactly 2 seats: the room locks once the second person joins. An optional PIN guards against a leaked link.

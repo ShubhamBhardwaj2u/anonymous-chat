@@ -52,3 +52,11 @@ See **[docs/RUNBOOK.md](docs/RUNBOOK.md)**. In short: `terraform apply` → DNS 
 ## Configuration
 All settings are environment variables, validated at startup. See `app/src/config.ts` (documented inline)
 and `deploy/.env.example`.
+
+## Test from a phone (GitHub Codespaces, no laptop needed)
+1. On github.com, open the repo, tap **Code → Codespaces → ⋯ → New with options**, pick the branch, and tap **Create codespace**.
+2. Wait 2–4 minutes for the first build. Redis and the app start by themselves.
+3. Open the **Ports** tab and tap the globe icon next to port 3000. That's your app link (it only works when you're signed in to GitHub).
+4. To chat with yourself, open the same link in a second tab. Same-device matching is switched on in Codespaces.
+5. Admin: open `<link>/admin`. The token is printed in the terminal and saved in `.devcontainer/admin-token.txt`.
+6. The Codespace sleeps after 30 minutes without use. Stop or delete it in github.com/codespaces to save free hours.

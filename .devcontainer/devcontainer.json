@@ -1,6 +1,6 @@
 {
   // One-tap test environment in GitHub Codespaces (works from a phone browser).
-  // Starts Redis and the app on port 3000; open the "Ports" tab to get the link.
+  // Starts Redis and the app on port 3000 and makes the link public (see start.sh); open the "Ports" tab to get it.
   "name": "anonymous-chat (test)",
   "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
   "postCreateCommand": "sudo apt-get update -qq && sudo apt-get install -y -qq redis-server && cd app && npm ci && npm run build",

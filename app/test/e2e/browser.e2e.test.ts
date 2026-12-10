@@ -62,8 +62,8 @@ describe.skipIf(!pw)('in a real browser', () => {
   }
 
   /** A stranger: a fresh browser profile (its own device) that has passed the age gate. */
-  async function stranger() {
-    const ctx = await browser.newContext();
+  async function stranger(contextOptions: Record<string, unknown> = {}) {
+    const ctx = await browser.newContext(contextOptions);
     const page = await ctx.newPage();
     page.on('pageerror', (e: Error) => errors.push(e.message));
     page.on('console', (m: { type(): string; text(): string }) => {
@@ -82,8 +82,8 @@ describe.skipIf(!pw)('in a real browser', () => {
       await page.click('#ageContinue');
     }
   }
-  async function pairUp() {
-    const a = await stranger();
+  async function pairUp(aOptions: Record<string, unknown> = {}) {
+    const a = await stranger(aOptions);
     const b = await stranger();
     await startChat(a);
     await startChat(b);
@@ -164,6 +164,35 @@ describe.skipIf(!pw)('in a real browser', () => {
     await startChat(a);
     await startChat(c);
     await a.waitForSelector('#input:not([disabled])');
+  });
+
+  it('on a phone, typing does not zoom the page and the keyboard does not push the chat off-screen', async () => {
+    await start();
+    // A touch-screen iPhone-sized window (Safari zooms into text boxes smaller than 16px).
+    const phone = { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 };
+    const { a, b } = await pairUp(phone);
+    expect(await a.$eval('#input', (e: Element) => getComputedStyle(e).fontSize)).toBe('16px');
+    expect(await b.$eval('#input', (e: Element) => getComputedStyle(e).fontSize)).not.toBe('16px'); // desktop keeps the compact size
+    expect(await a.locator('.sys.small').first().innerText()).not.toContain('Esc'); // no keyboard shortcuts on a phone
+    for (let i = 1; i <= 12; i++) {
+      await say(b, `line ${i}`);
+      await expect.poll(() => a.locator('#messages').innerText()).toContain(`line ${i}`);
+    }
+    // The keyboard opens: the visible area shrinks to 400px.
+    await a.click('#input');
+    await a.setViewportSize({ width: 390, height: 400 });
+    await a.waitForTimeout(200);
+    const r = await a.evaluate(() => {
+      const box = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+      const last = [...document.querySelectorAll('#messages .msg')].at(-1)!.getBoundingClientRect();
+      return { h: innerHeight, docH: document.documentElement.scrollHeight, docW: document.documentElement.scrollWidth,
+        header: box('.topbar').top, composer: box('.composer').bottom, last: last.bottom, list: box('#messages').bottom };
+    });
+    expect(r.header).toBe(0); // the header is still on screen
+    expect(r.composer).toBeLessThanOrEqual(r.h); // the text box sits right above the keyboard
+    expect(r.docH).toBe(r.h); // nothing to scroll the page with
+    expect(r.docW).toBe(390); // no sideways overflow
+    expect(r.last).toBeLessThanOrEqual(r.list + 1); // the newest message is still visible
   });
 
   it('shows feedback errors inside the dialog instead of behind it', async () => {

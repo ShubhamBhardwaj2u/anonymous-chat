@@ -146,6 +146,29 @@ function setUnread(n) {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) setUnread(0); });
 
 // --------------------------------------------------------------------- views
+// Phones: no keyboard shortcuts to advertise.
+const touch = matchMedia('(hover: none) and (pointer: coarse)').matches;
+
+// iPhone Safari doesn't shrink the page when the keyboard opens: it slides the whole page up,
+// pushing the header and messages off-screen. Size the chat to the part above the keyboard
+// (the "visual viewport") and keep the page scrolled to the top while chatting.
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  // Remember whether the reader was at the latest message, so the keyboard opening doesn't hide it.
+  let pinned = true;
+  els.messages.addEventListener('scroll', () => {
+    const m = els.messages;
+    pinned = m.scrollHeight - m.scrollTop - m.clientHeight < 40;
+  }, { passive: true });
+  const fit = () => {
+    document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+    if (pinned) els.messages.scrollTop = els.messages.scrollHeight;
+    if (document.body.classList.contains('in-chat') && (window.scrollY || vv.offsetTop)) window.scrollTo(0, 0);
+  };
+  vv.addEventListener('resize', fit);
+  vv.addEventListener('scroll', fit);
+  fit();
+}
 function show(view) {
   for (const v of ['home', 'chat', 'banned']) els[v].classList.toggle('hidden', v !== view);
   document.body.classList.toggle('in-chat', view === 'chat');
@@ -337,7 +360,8 @@ function connect() {
     autoNext = false;
     setPhase('chatting');
     els.messages.append(introCard({ gender, country, note: theirNote, common }));
-    sys(safeOn() ? '🛡️ Safe mode on · Don\'t share personal info · Esc to skip' : '🛡️ Don\'t share personal info · Esc to skip', { small: true });
+    const esc = touch ? '' : ' · Esc to skip';
+    sys((safeOn() ? '🛡️ Safe mode on · Don\'t share personal info' : '🛡️ Don\'t share personal info') + esc, { small: true });
     scrollDown(true);
     beep(880);
     if (document.hidden) setUnread(unread + 1);

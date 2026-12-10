@@ -114,6 +114,11 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
   - Warm coral theme: `--accent` for big buttons, `--accent-ink` for small text, both contrast-checked. The admin keeps its purple.
   - Start card: I am (icon tiles) → safe-mode switch → Meet (segmented) → collapsed "Interests, country & note" with a summary → Start.
   - ✅ Compact scale (14.5px base, 11px labels), plans as list rows, dialogs and intro card restyled, line icons in the intro card.
+  - ✅ iPhone fixes (found testing on a real phone):
+    - Text boxes are 16px on touch screens, so Safari no longer zooms in.
+    - The chat fits the area above the keyboard, and the header and newest message stay visible.
+    - No "Esc" hints on phones.
+    - Covered by an e2e test.
 - P3. **Private rooms** (free; brings new users in by invitation).
   - "Create private room" gives a secret link/code with 128-bit randomness, not guessable.
   - Exactly 2 seats: the room locks once the second person joins. An optional PIN guards against a leaked link.

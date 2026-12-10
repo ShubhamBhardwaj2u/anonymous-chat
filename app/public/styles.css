@@ -425,3 +425,13 @@ body { font-size: 14.5px; }
 @media (max-width: 440px) {
   .test-badge { position: absolute; left: 8px; bottom: 2px; margin: 0; font-size: 7.5px; padding: 0 4px; line-height: 12px; }
 }
+
+/* ============================================================ phones
+   iPhone Safari zooms into any text box under 16px when it's tapped, and the page then
+   overflows. Text boxes are 16px on touch screens. While chatting, the page is exactly
+   as tall as the area above the keyboard (--vvh, set in app.js), so nothing slides away. */
+@media (hover: none) and (pointer: coarse) {
+  input, textarea, select { font-size: 16px !important; } /* beats the compact scale's more specific rules */
+}
+body.in-chat { min-height: 0; height: var(--vvh, 100dvh); overflow: hidden; }
+body.in-chat .chat { height: auto; flex: 1; }

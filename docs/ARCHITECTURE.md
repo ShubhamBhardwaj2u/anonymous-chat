@@ -97,6 +97,16 @@ trust scores for anything that is paid for.
 | Moderators | `/admin` panel: review reports with transcripts, ban the device (24h / 7d / permanent, optionally the IP for up to 1 h), lift bans, read appeals and lift the ban they refer to |
 | Privacy | Raw IPs never stored (HMAC-SHA256 hash, IPv6 grouped by /64). Messages are never logged. Transcripts auto-delete 5 min after a chat unless reported. Reports (with evidence) are kept 30 days; a slim history per device (reason, date, outcome, no messages) 180 days, to spot repeat offenders. No access logs. |
 
+6. **Private chats (rooms).** `room_create` makes `room:<id>` (a 22-character random id, 128 bits) and
+   puts the creator in it to wait. The link is `/#room=<id>`: the id is in the hash, so it never reaches
+   server or proxy logs, and the page removes it from the address bar.
+   - `room_join` runs the `ROOM_JOIN` Lua script: it checks the room still exists and is waiting, that the
+     joiner is not the creator's device and not blocked by a report, then pairs both atomically into a
+     normal chat (the chat hash carries `room=<id>`). Everything after that (messages, reports, drops) is
+     the same as a random chat.
+   - The room is deleted when that chat ends (`LEAVE`), when the creator cancels (`ROOM_LEAVE`), or after 24h.
+   - A private chat is not followed by an automatic random search.
+
 ## Redis key map (`ac:` prefix)
 
 | Key | Type | TTL | Purpose |
@@ -113,6 +123,7 @@ trust scores for anything that is paid for.
 | `appeal:<id>`, `appeals:open` | string, zset | 30d | ban appeals, linked to the ban and its report |
 | `rl:<bucket>:<device or ipHash>:<window>` | counter | window | rate limits, admin login lockout (`admin_fail`) |
 | `stats:<date>`, `uv:<date>` | hash, HyperLogLog | 400d | daily KPIs, unique visitors (anonymous) |
+| `room:<id>` | hash | 24h, deleted when its chat ends or is cancelled | private chat: creator device, waiting seat |
 | `nodes` | hash | – | per-replica connection counts → "N online" |
 
 ## Scaling path

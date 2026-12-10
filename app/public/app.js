@@ -70,6 +70,13 @@ let lastSeenTs = 0;
 let seenTheirs = new Set();
 /** The stranger's connection dropped and they have not come back yet. */
 let partnerAway = false;
+/*
+ * Private room: { id } while waiting in one (kept in sessionStorage so a reload or a trip to WhatsApp
+ * to share the link does not lose it). `inRoomChat` = the current or last chat came from a room.
+ */
+let room = null;
+let inRoomChat = false;
+const ROOM_RE = /^[A-Za-z0-9_-]{22}$/;
 /** Set when the user confirms a skip: the next 'ended' starts a new search. */
 let autoNext = false;
 /** After a skip, offer "report the stranger you just skipped" on the next screen. */
@@ -197,6 +204,8 @@ function show(view) {
 
 function setPhase(p) {
   phase = p;
+  // Nothing to type while waiting for a friend or on the invite: those screens carry their own buttons.
+  els.composer.classList.toggle('hidden', p === 'invite' || p === 'room');
   const chatting = p === 'chatting';
   if (chatting && seatToken) sessionStorage.setItem('seat', seatToken);
   else if (!chatting) { sessionStorage.removeItem('seat'); reconnecting = false; els.input.placeholder = 'Type a message…'; }
@@ -209,7 +218,11 @@ function setPhase(p) {
     els.status.replaceChildren(Object.assign(document.createElement('span'), { className: 'spinner' }),
       searchingText());
   } else if (p === 'chatting') {
-    els.status.textContent = 'Connected to a stranger';
+    els.status.textContent = inRoomChat ? '🔒 Private chat' : 'Connected to a stranger';
+  } else if (p === 'room') {
+    els.status.textContent = '🔒 Private chat · waiting';
+  } else if (p === 'invite') {
+    els.status.textContent = '🔒 Private chat invite';
   } else if (p === 'ended') {
     els.status.textContent = 'Chat ended';
   }
@@ -220,8 +233,10 @@ function resetSkip() {
   skipConfirm = false;
   const b = els.skip;
   b.classList.remove('confirm', 'new');
-  if (phase === 'chatting') b.innerHTML = 'Skip<kbd>Esc</kbd>';
+  if (phase === 'chatting') b.innerHTML = inRoomChat ? 'Leave<kbd>Esc</kbd>' : 'Skip<kbd>Esc</kbd>';
   else if (phase === 'searching') b.innerHTML = 'Stop<kbd>Esc</kbd>';
+  else if (phase === 'room') b.innerHTML = 'Cancel<kbd>Esc</kbd>';
+  else if (inRoomChat) b.innerHTML = 'Home<kbd>Esc</kbd>'; // a private chat is not followed by a random one
   else { b.innerHTML = 'New<kbd>Esc</kbd>'; b.classList.add('new'); }
 }
 
@@ -377,7 +392,8 @@ function connect() {
   });
 
   socket.on('connect', () => {
-    if (resumeOnReconnect || phase === 'searching') { resumeOnReconnect = false; search(); }
+    if (phase === 'room') emitRoom(); // back after sharing the link: take the waiting spot again
+    else if (resumeOnReconnect || phase === 'searching') { resumeOnReconnect = false; search(); }
   });
 
   socket.on('connect_error', async (err) => {
@@ -412,7 +428,10 @@ function connect() {
 
   socket.on('searching', () => setPhase('searching'));
 
-  socket.on('matched', ({ interests: common = [], note: theirNote = '', gender = '', country = '', at = Date.now() }) => {
+  socket.on('matched', ({ interests: common = [], note: theirNote = '', gender = '', country = '', at = Date.now(), room: fromRoom = false }) => {
+    inRoomChat = fromRoom;
+    room = null;
+    sessionStorage.removeItem('room'); // from here on the chat itself survives drops (seat token)
     els.messages.replaceChildren();
     lastSeenTs = at;
     seenTheirs = new Set();
@@ -421,8 +440,8 @@ function connect() {
     canReportPrevious = false;
     autoNext = false;
     setPhase('chatting');
-    els.messages.append(introCard({ gender, country, note: theirNote, common }));
-    const esc = touch ? '' : ' · Esc to skip';
+    els.messages.append(introCard({ gender, country, note: theirNote, common, kicker: fromRoom ? 'Private chat with' : undefined }));
+    const esc = touch ? '' : (fromRoom ? ' · Esc to leave' : ' · Esc to skip');
     sys((safeOn() ? '🛡️ Safe mode on · Don\'t share personal info' : '🛡️ Don\'t share personal info') + esc, { small: true });
     scrollDown(true);
     beep(880);
@@ -469,9 +488,12 @@ function connect() {
       : reason === 'banned' ? 'Chat ended.'
       : reason === 'safe' ? '🛡️ Safe mode ended the chat: the stranger kept sending explicit messages. You won\'t be matched with them again.'
       : by === 'you' ? 'You left the chat.'
+      : inRoomChat ? 'The other person left the private chat.'
       : 'Stranger has disconnected.';
     if (reason === 'restart') { resumeOnReconnect = true; sys(text); return; }
-    const actions = [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }];
+    const actions = inRoomChat
+      ? [{ label: 'Back to home', cls: 'btn btn-primary', onClick: () => goHome() }, { label: 'Chat with a stranger', cls: 'btn', onClick: () => search() }]
+      : [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }];
     if (canReportPrevious) actions.push({ label: '⚑ Report', cls: 'btn', onClick: () => openReport('previous') });
     sys(text, { strong: by === 'stranger', actions });
     if (by === 'stranger') beep(440);
@@ -502,6 +524,26 @@ function connect() {
   });
 
   socket.on('banned', (b) => showBanned(b));
+
+  socket.on('room', ({ id } = {}) => {
+    if (phase !== 'room' || !ROOM_RE.test(id || '')) return;
+    const created = !room?.id; // we asked for a new room (not joining someone's link)
+    room = { id, mine: created || room?.mine };
+    sessionStorage.setItem('room', JSON.stringify(room));
+    els.messages.replaceChildren(roomCard(room));
+  });
+
+  socket.on('room_error', ({ code } = {}) => {
+    room = null;
+    sessionStorage.removeItem('room');
+    if (phase !== 'room') return;
+    setPhase('ended');
+    els.messages.replaceChildren();
+    sys(ROOM_ERRORS[code] || ROOM_ERRORS.retry, {
+      strong: true,
+      actions: [{ label: 'Back to home', cls: 'btn btn-primary', onClick: () => goHome() }, { label: 'Chat with a stranger', cls: 'btn', onClick: () => search() }],
+    });
+  });
 
   socket.connect();
 }
@@ -581,6 +623,104 @@ addEventListener('pagehide', (e) => {
   if (!touch && !e.persisted && phase === 'chatting' && socket?.connected) socket.emit('leave');
 });
 
+// ------------------------------------------------------------ private rooms
+const ROOM_ERRORS = {
+  gone: 'This private chat link has ended or expired. Each link works for one chat.',
+  full: 'This private chat already has two people in it.',
+  blocked: 'You can\'t join this private chat.',
+  slow_down: 'Too many private chats for now. Please try again later.',
+  retry: 'Something went wrong. Please try again.',
+};
+const roomLink = (id) => `${location.origin}/#room=${id}`;
+
+/** Create a private room (no id) or join one from a link. */
+async function startRoom(joinId = null) {
+  try { await ensurePass(); } catch { return; }
+  room = joinId ? { id: joinId, mine: false } : null;
+  show('chat');
+  els.messages.replaceChildren();
+  setPhase('room');
+  sys(joinId ? 'Joining the private chat…' : 'Creating your private chat…', { small: true });
+  if (socket?.connected) emitRoom(); else connect(); // 'connect' sends it
+}
+
+function emitRoom() {
+  if (room?.id) socket.emit('room_join', room.id);
+  else socket.emit('room_create');
+}
+
+function cancelRoom() {
+  if (socket?.connected) socket.emit('room_cancel');
+  room = null;
+  sessionStorage.removeItem('room');
+  setPhase('idle');
+  show('home');
+  toast('Private chat cancelled. The link no longer works.');
+}
+
+/** The waiting screen: the link to share (for the creator), and who we are waiting for. */
+function roomCard({ id, mine }) {
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  const card = mk('div', 'room-card');
+  const icon = mk('div', 'room-icon');
+  icon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+  card.append(icon, mk('h2', '', mine ? 'Your private chat' : 'Private chat'));
+  if (mine) {
+    card.append(mk('p', 'muted', 'Send this link to one person. It works for one chat, and nothing is saved.'));
+    const link = mk('input', 'room-link');
+    link.readOnly = true;
+    link.value = roomLink(id);
+    link.setAttribute('aria-label', 'Private chat link');
+    link.addEventListener('focus', () => link.select());
+    const copy = mk('button', 'btn btn-primary', 'Copy link');
+    copy.type = 'button';
+    copy.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(link.value); copy.textContent = 'Copied ✓'; setTimeout(() => { copy.textContent = 'Copy link'; }, 2000); }
+      catch { link.focus(); link.select(); }
+    });
+    const row = mk('div', 'room-actions');
+    row.append(copy);
+    if (navigator.share) {
+      const share = mk('button', 'btn', 'Share…');
+      share.type = 'button';
+      share.addEventListener('click', () => navigator.share({ title: 'Private chat', text: 'Chat with me privately (18+):', url: link.value }).catch(() => {}));
+      row.append(share);
+    }
+    card.append(link, row);
+  }
+  const wait = mk('p', 'room-wait');
+  wait.append(Object.assign(document.createElement('span'), { className: 'spinner' }), mine ? 'Waiting for your friend to open it…' : 'Waiting for the person who invited you…');
+  card.append(wait, mk('p', 'tiny muted', 'You can leave this screen to share the link. Come back here and the chat starts when they join.'));
+  const cancel = mk('button', 'btn btn-quiet', 'Cancel');
+  cancel.type = 'button';
+  cancel.id = 'roomCancelBtn';
+  cancel.addEventListener('click', () => cancelRoom());
+  card.append(cancel);
+  return card;
+}
+
+/** Someone opened a private chat link: say what it is before joining (the 18+ check comes with Join). */
+function showInvite(id) {
+  show('chat');
+  setPhase('invite');
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  const card = mk('div', 'room-card');
+  const icon = mk('div', 'room-icon');
+  icon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+  const join = mk('button', 'btn btn-primary', 'Join private chat');
+  join.type = 'button';
+  join.id = 'roomJoinBtn';
+  join.addEventListener('click', () => startRoom(id));
+  const no = mk('button', 'btn', 'Not now');
+  no.type = 'button';
+  no.addEventListener('click', () => goHome());
+  const row = mk('div', 'room-actions');
+  row.append(join, no);
+  card.append(icon, mk('h2', '', 'You\'re invited to a private chat'),
+    mk('p', 'muted', 'A one-on-one chat with the person who sent you this link. 18+ only. Nothing is saved, and you can report or leave at any time.'), row);
+  els.messages.replaceChildren(card);
+}
+
 // ------------------------------------------------------------------- actions
 async function startChat() {
   try {
@@ -596,6 +736,7 @@ async function startChat() {
 }
 
 function search() {
+  inRoomChat = false;
   if (!socket?.connected) { setPhase('searching'); return connect(); }
   els.messages.replaceChildren();
   setPhase('searching');
@@ -610,12 +751,15 @@ function search() {
 }
 
 function goHome() {
+  if (phase === 'room') return cancelRoom();
   if (socket?.connected && (phase === 'searching' || phase === 'chatting')) socket.emit('cancel');
   setPhase('idle');
   show('home');
 }
 
 function skipAction() {
+  if (phase === 'room') { cancelRoom(); return; }
+  if (phase === 'invite' || (phase === 'ended' && inRoomChat)) { goHome(); return; }
   if (phase === 'searching') { socket?.emit('cancel'); setPhase('ended'); sys('Search stopped.', { actions: [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }] }); return; }
   if (phase === 'ended' || phase === 'idle') return search();
   if (phase === 'chatting') {
@@ -626,8 +770,9 @@ function skipAction() {
       skipTimer = setTimeout(resetSkip, 3000);
       return;
     }
-    // The server answers with 'ended'; the 'ended' handler then starts the next search.
-    autoNext = true;
+    // The server answers with 'ended'; the 'ended' handler then starts the next search
+    // (not after a private chat: that one simply ends).
+    autoNext = !inRoomChat;
     socket.emit('leave');
   }
 }
@@ -709,6 +854,7 @@ els.note.addEventListener('input', () => {
 els.note.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); startChat(); } });
 
 els.start.addEventListener('click', startChat);
+$('roomBtn').addEventListener('click', () => startRoom());
 els.skip.addEventListener('click', skipAction);
 els.report.addEventListener('click', () => openReport('current'));
 
@@ -808,6 +954,24 @@ els.theme.addEventListener('click', () => {
   initAccount();
   // Test builds (dev sign-in on) say so, for people a test link is shared with.
   $('testBadge').classList.toggle('hidden', !config.devLogin);
+  // A private chat link (#room=<id>). The id is taken out of the address bar so it is not left in history.
+  const linked = /^#room=([A-Za-z0-9_-]{22})$/.exec(location.hash)?.[1];
+  if (linked) history.replaceState(null, '', location.pathname + location.search);
+  // A link opened in a tab that is already on the site only changes the hash: no reload.
+  addEventListener('hashchange', () => {
+    const id = /^#room=([A-Za-z0-9_-]{22})$/.exec(location.hash)?.[1];
+    if (!id) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    if (phase === 'room' && room?.id === id) return;
+    if (phase === 'chatting' || phase === 'searching') {
+      sys('Leave this chat first, then open the private chat link again.', { small: true });
+      return;
+    }
+    if (phase === 'room') cancelRoom();
+    showInvite(id);
+  });
+  let waitingRoom = null;
+  try { waitingRoom = JSON.parse(sessionStorage.getItem('room')); } catch { /* none */ }
   // The phone reloaded this tab mid-chat: ask for that chat back.
   const seat = sessionStorage.getItem('seat');
   if (seat && passValid()) {
@@ -817,6 +981,14 @@ els.theme.addEventListener('click', () => {
     els.messages.replaceChildren();
     els.status.textContent = 'Reconnecting…';
     sys('Getting your chat back…', { small: true });
+  } else if (linked && linked !== waitingRoom?.id) {
+    showInvite(linked);
+  } else if (waitingRoom?.id && ROOM_RE.test(waitingRoom.id) && passValid()) {
+    // Back from sharing the link (the tab was reloaded): wait in the room again.
+    room = waitingRoom;
+    show('chat');
+    setPhase('room');
+    els.messages.replaceChildren(roomCard(room));
   }
   // Connect early (when we already hold a pass) so the online counter is live on the home page.
   if (passValid()) connect();
@@ -853,7 +1025,7 @@ const GICON = {
 };
 
 /** The card at the top of a new chat: who the stranger says they are, their note, shared interests. */
-function introCard({ gender, country, note: theirNote, common }) {
+function introCard({ gender, country, note: theirNote, common, kicker = 'You\'re chatting with' }) {
   const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
   const card = mk('div', 'intro');
   card.setAttribute('role', 'group');
@@ -865,7 +1037,7 @@ function introCard({ gender, country, note: theirNote, common }) {
   const body = mk('div', 'intro-body');
   const who = [{ f: 'Woman', m: 'Man', x: 'Other' }[gender], /^[A-Z]{2}$/.test(country) ? `${flag(country)} ${countryName(country)}` : '']
     .filter(Boolean).join(' · ');
-  body.append(mk('div', 'intro-kicker', 'You\'re chatting with'), mk('div', 'intro-who', who || 'A stranger'));
+  body.append(mk('div', 'intro-kicker', kicker), mk('div', 'intro-who', who || (kicker === 'You\'re chatting with' ? 'A stranger' : 'Your guest')));
   if (theirNote) body.append(mk('p', 'intro-note', `“${theirNote}”`));
   if (common.length) {
     const row = mk('div', 'intro-tags', 'You both like');

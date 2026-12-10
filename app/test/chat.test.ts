@@ -15,6 +15,7 @@ import {
   pair,
   shutdownAll,
   sleep,
+  type TestClient,
 } from './helpers.js';
 
 const ADMIN = { authorization: 'Bearer test-admin-token-0123456789abcdef0123', 'content-type': 'application/json' };
@@ -630,6 +631,141 @@ describe('coming back after a dropped connection', () => {
     expect((await toA).text).toBe('hello across');
     // s1's grace timer for the old connection must leave the chat alone.
     await noEvent(b, 'ended', 2500);
+  });
+});
+
+describe('private rooms', () => {
+  // A secret link for one chat with one person. Same pass, filters and reports as random chat.
+  async function createRoom(c: TestClient): Promise<string> {
+    const room = once<{ id: string }>(c, 'room');
+    c.emit('room_create');
+    const { id } = await room;
+    expect(id).toMatch(/^[A-Za-z0-9_-]{22}$/); // 128 random bits
+    return id;
+  }
+  async function joinRoom(c: TestClient, id: string) {
+    const m = once(c, 'matched');
+    c.emit('room_join', id);
+    return m;
+  }
+
+  it('creator waits, friend joins, they chat; the room is gone after the chat', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const b = await client(port);
+    const id = await createRoom(a);
+    const ma = once(a, 'matched');
+    const mb = await joinRoom(b, id);
+    expect(mb).toMatchObject({ room: true, interests: [] });
+    expect(await ma).toMatchObject({ room: true });
+    const got = once(b, 'message');
+    expect((await emitAck(a, 'message', 'hey it is me')).ok).toBe(true);
+    expect((await got).text).toBe('hey it is me');
+    const ended = once(b, 'ended');
+    a.emit('leave');
+    expect(await ended).toEqual({ by: 'stranger', reason: 'skip' });
+    // One room, one chat: the link no longer works.
+    const c = await client(port);
+    const err = once(c, 'room_error');
+    c.emit('room_join', id);
+    expect(await err).toEqual({ code: 'gone' });
+  });
+
+  it('a third person cannot get in', async () => {
+    const { port } = await boot();
+    const [a, b, c] = [await client(port), await client(port), await client(port)];
+    const id = await createRoom(a);
+    await joinRoom(b, id);
+    const err = once(c, 'room_error');
+    c.emit('room_join', id);
+    expect(await err).toEqual({ code: 'full' });
+  });
+
+  it('survives the creator leaving to share the link: whoever comes first waits', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const id = await createRoom(a);
+    a.close(); // switched to WhatsApp: the connection dropped
+    await sleep(100);
+    const b = await client(port);
+    const waiting = once(b, 'room');
+    b.emit('room_join', id);
+    expect(await waiting).toEqual({ id }); // the friend now waits
+    const a2 = await client(port, a.ip, a.device); // the creator comes back
+    const mb = once(b, 'matched');
+    await joinRoom(a2, id);
+    await mb;
+  });
+
+  it('either person can cancel before the chat starts; the link then stops working', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const id = await createRoom(a);
+    a.emit('room_cancel');
+    await sleep(100);
+    const b = await client(port);
+    const err = once(b, 'room_error');
+    b.emit('room_join', id);
+    expect(await err).toEqual({ code: 'gone' });
+  });
+
+  it('the same browser in a second tab takes the waiting spot instead of chatting with itself', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const id = await createRoom(a);
+    const tab2 = await client(port, a.ip, a.device);
+    const waiting = once(tab2, 'room');
+    tab2.emit('room_join', id);
+    await waiting;
+    await noEvent(a, 'matched', 300);
+    const b = await client(port);
+    const m2 = once(tab2, 'matched');
+    await joinRoom(b, id);
+    await m2;
+  });
+
+  it('refuses bad ids, limits room creation, and searching leaves the room', async () => {
+    const { port } = await boot({ ROOMS_PER_HOUR_PER_DEVICE: '2' });
+    const a = await client(port);
+    for (const bad of ['short', 42, { id: 'x' }, 'A'.repeat(22)]) {
+      const err = once(a, 'room_error');
+      a.emit('room_join', bad);
+      expect(await err).toEqual({ code: 'gone' });
+    }
+    const first = await createRoom(a);
+    await createRoom(a);
+    const err = once(a, 'room_error');
+    a.emit('room_create');
+    expect(await err).toEqual({ code: 'slow_down' });
+    // Starting a random search: no longer waiting in a room.
+    a.emit('search', {});
+    await once(a, 'searching');
+    const b = await client(port);
+    const waiting = once(b, 'room');
+    b.emit('room_join', first);
+    await waiting; // b waits alone: a is not pulled into the room
+    await noEvent(a, 'matched', 300);
+  });
+
+  it('two people kept apart after a report cannot meet through a room, and a report closes the room', async () => {
+    const { port } = await boot();
+    const { a, b } = await pair(port);
+    expect((await emitAck(b, 'report', { reason: 'harassment' })).ok).toBe(true);
+    const id = await createRoom(a);
+    const err = once(b, 'room_error');
+    b.emit('room_join', id);
+    expect(await err).toEqual({ code: 'blocked' });
+
+    // A report inside a room ends the chat and deletes the room.
+    const c = await client(port);
+    const d = await client(port);
+    const id2 = await createRoom(c);
+    await joinRoom(d, id2);
+    expect((await emitAck(d, 'report', { reason: 'spam' })).ok).toBe(true);
+    const e = await client(port);
+    const gone = once(e, 'room_error');
+    e.emit('room_join', id2);
+    expect(await gone).toEqual({ code: 'gone' });
   });
 });
 

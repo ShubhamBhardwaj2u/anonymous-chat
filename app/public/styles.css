@@ -444,3 +444,23 @@ body.in-chat .chat { height: auto; flex: 1; }
 .msg[data-tick="undelivered"] { opacity: .75; }
 .msg .tick b { display: inline-grid; place-items: center; width: 13px; height: 13px; border-radius: 50%;
   background: #fff; color: var(--danger); font-size: 10px; font-weight: 800; line-height: 1; }
+
+/* ============================================================ private rooms */
+.room-btn { width: 100%; margin-top: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  background: transparent; font-size: 14px; color: var(--text); }
+.room-btn svg, .room-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+@media (hover: hover) { .room-btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); } }
+.room-card { align-self: center; width: 100%; max-width: 420px; margin: 8px auto; padding: 22px 20px 18px; text-align: center;
+  background: var(--bg-2); border: 1px solid var(--border); border-radius: 20px; box-shadow: var(--shadow); display: grid; gap: 10px; justify-items: center; }
+.room-icon { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 14px; background: var(--accent-soft); color: var(--accent-ink); }
+.room-icon svg { width: 22px; height: 22px; }
+.room-card h2 { margin: 2px 0 0; font-size: 18px; letter-spacing: -.01em; }
+.room-card p { margin: 0; font-size: 13.5px; }
+.room-link { width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); color: var(--text);
+  font: 13px ui-monospace, "SF Mono", Menlo, monospace; text-align: center; text-overflow: ellipsis; }
+.room-actions { display: flex; gap: 8px; width: 100%; }
+.room-actions .btn { flex: 1; }
+.room-wait { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-weight: 600; margin-top: 4px !important; }
+.room-card .tiny { max-width: 320px; }
+.room-card .btn-quiet { background: none; border: 0; box-shadow: none; color: var(--muted); font-weight: 600; min-height: 0; padding: 6px 14px; }
+.room-card .btn-quiet:hover { color: var(--text); }

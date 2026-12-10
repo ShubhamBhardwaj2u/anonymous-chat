@@ -282,6 +282,85 @@ describe.skipIf(!pw)('in a real browser', () => {
     expect(await page.locator('#login').isVisible()).toBe(true);
   });
 
+  async function passAgeGate(page: Page) {
+    if (await page.locator('#ageModal[open]').count()) {
+      await page.check('#ageCheck');
+      await page.click('#ageContinue');
+    }
+  }
+  async function createRoom(page: Page): Promise<string> {
+    await page.click('#roomBtn');
+    await passAgeGate(page);
+    await page.waitForSelector('.room-link');
+    return page.locator('.room-link').inputValue();
+  }
+
+  it('private chat: share a link, the friend joins, they chat, the link then stops working', async () => {
+    await start();
+    const host = await stranger();
+    const link = await createRoom(host);
+    expect(link).toMatch(/\/#room=[A-Za-z0-9_-]{22}$/);
+    expect(await host.locator('#statusText').innerText()).toContain('Private chat');
+
+    const friend = await stranger();
+    await friend.goto(link.replace(/^https?:\/\/[^/]+/, base));
+    await friend.waitForSelector('#roomJoinBtn');
+    expect(friend.url()).not.toContain('room='); // the secret is taken out of the address bar
+    await friend.click('#roomJoinBtn');
+    await passAgeGate(friend);
+    await host.waitForSelector('#input:not([disabled])');
+    await friend.waitForSelector('#input:not([disabled])');
+    expect(await host.locator('.intro-kicker').innerText()).toMatch(/private chat with/i);
+    expect(await host.locator('#skipBtn').innerText()).toMatch(/^Leave/);
+    await say(friend, 'it is me');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('it is me');
+
+    // Leaving a private chat ends it: no random search starts.
+    await friend.click('#skipBtn');
+    await friend.click('#skipBtn');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('The other person left the private chat.');
+    await expect.poll(() => friend.locator('#statusText').innerText()).toBe('Chat ended');
+    expect(await host.locator('button', { hasText: 'Back to home' }).count()).toBe(1);
+    expect(await host.locator('#skipBtn').innerText()).toMatch(/^Home/); // no random chat after a private one
+
+    // A fresh tab that loads the link directly (not a hash change in an open tab).
+    const late = await (await stranger()).context().newPage();
+    late.on('pageerror', (e: Error) => errors.push(e.message));
+    await late.goto(link.replace(/^https?:\/\/[^/]+/, base));
+    await late.click('#roomJoinBtn');
+    await passAgeGate(late);
+    await expect.poll(() => late.locator('#messages').innerText()).toContain('has ended or expired');
+  });
+
+  it('private chat: cancelling the wait turns the link off', async () => {
+    await start();
+    const host = await stranger();
+    const link = await createRoom(host);
+    await host.click('#roomCancelBtn');
+    await host.waitForSelector('#startBtn');
+    const friend = await stranger();
+    await friend.goto(link.replace(/^https?:\/\/[^/]+/, base));
+    await friend.click('#roomJoinBtn');
+    await passAgeGate(friend);
+    await expect.poll(() => friend.locator('#messages').innerText()).toContain('has ended or expired');
+  });
+
+  it('private chat: the host\'s phone reloads while waiting, and the friend still gets in', async () => {
+    await start();
+    const host = await stranger({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
+    const link = await createRoom(host);
+    expect(await host.locator('#composer').isVisible()).toBe(false); // nothing to type while waiting
+    await host.reload();
+    await host.waitForSelector('.room-link');
+    expect(await host.locator('.room-link').inputValue()).toBe(link);
+    const friend = await stranger();
+    await friend.goto(link.replace(/^https?:\/\/[^/]+/, base));
+    await friend.click('#roomJoinBtn');
+    await passAgeGate(friend);
+    await host.waitForSelector('#input:not([disabled])');
+    await friend.waitForSelector('#input:not([disabled])');
+  });
+
   it('shows feedback errors inside the dialog instead of behind it', async () => {
     await start({ FEEDBACK_PER_DAY_PER_IP: '1' });
     const p = await stranger();

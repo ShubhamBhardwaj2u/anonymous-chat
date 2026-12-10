@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
-import { LEAVE, SEARCH } from './lua.js';
+import { LEAVE, ROOM_JOIN, ROOM_LEAVE, SEARCH } from './lua.js';
 import type { Gender, Profile } from './profile.js';
 
 export interface Account {
@@ -40,6 +40,13 @@ export type SearchResult =
   | { kind: 'invalid' }
   | { kind: 'queued' }
   | { kind: 'matched'; partner: string; chatId: string; common: string[] };
+
+export type RoomJoinResult =
+  | { kind: 'missing' | 'invalid' | 'gone' | 'full' | 'blocked' | 'waiting' }
+  | { kind: 'matched'; partner: string; chatId: string };
+
+/** An unused private room link stops working after this. */
+export const ROOM_TTL = 24 * 3600;
 
 export type LeaveResult =
   | { kind: 'none' }
@@ -240,6 +247,37 @@ export class Store {
       return { kind: 'idle', wasSearching: res[1] === '1', searchStart: Number(res[2]) };
     }
     return { kind: 'none' };
+  }
+
+  // ----------------------------------------------------------- private rooms
+
+  /** A new private room (two seats, one chat). The id is the secret in the link: 128 random bits. */
+  async createRoom(dev: string): Promise<string> {
+    const id = randomBytes(16).toString('base64url');
+    const key = this.k('room', id);
+    await this.redis.multi().hset(key, { devA: dev, waiting: '', created: Date.now() }).expire(key, ROOM_TTL).exec();
+    return id;
+  }
+
+  async joinRoom(sid: string, roomId: string, allowSameDevice: boolean): Promise<RoomJoinResult> {
+    const chatId = randomUUID();
+    const res = (await this.redis.eval(ROOM_JOIN, 0, this.prefix, sid, Date.now(), roomId, chatId, allowSameDevice ? '1' : '0')) as string[];
+    if (res[0] === 'matched') return { kind: 'matched', partner: res[1]!, chatId };
+    return { kind: res[0] as Exclude<RoomJoinResult['kind'], 'matched'> };
+  }
+
+  /** Stop waiting in a room; `close` deletes the room for both people. Returns the room id, if any. */
+  async leaveRoom(sid: string, close = false): Promise<string | null> {
+    const res = (await this.redis.eval(ROOM_LEAVE, 0, this.prefix, sid, close ? '1' : '0')) as string[];
+    return res[0] === 'left' ? res[1]! : null;
+  }
+
+  async roomExists(roomId: string): Promise<boolean> {
+    return (await this.redis.exists(this.k('room', roomId))) === 1;
+  }
+
+  async isRoomChat(chatId: string): Promise<boolean> {
+    return Boolean(await this.redis.hget(this.k('chat', chatId), 'room'));
   }
 
   // -------------------------------------------------------------- transcripts

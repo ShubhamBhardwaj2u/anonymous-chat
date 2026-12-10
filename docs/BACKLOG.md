@@ -131,11 +131,14 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
   - Plan: keep the chat for about 60s after a drop. The partner sees "Stranger's connection dropped, waiting…".
   - The same browser rejoins with a short-lived, signed resume token, and queued messages are delivered on return (still never stored after the chat).
   - Ends normally after the grace period. Add tests.
-- P3. **Private rooms** (free; brings new users in by invitation).
-  - "Create private room" gives a secret link/code with 128-bit randomness, not guessable.
-  - Exactly 2 seats: the room locks once the second person joins. An optional PIN guards against a leaked link.
-  - Nothing stored. The room expires after it is idle (e.g. 24h) and can be ended by either person.
-  - Same 18+ gate, rate limits and Report button as random chat. A report closes the room.
+- P3. ✅ **Private rooms** (free; brings new users in by invitation). See ARCHITECTURE "Private chats".
+  - "Chat privately with a friend" on the home page gives a one-time link (`/#room=<id>`, 128-bit random id).
+  - Exactly 2 seats: the room is used up once the friend joins, and deleted when that chat ends. It is also deleted when the creator cancels, and expires after 24h unused.
+  - Same 18+ gate, bans, rate limits (10 rooms an hour per device) and Report button as random chat. A report ends the chat, which closes the room.
+  - No random chat starts after a private one ("Leave" and "Home" instead of "Skip" and "New").
+  - Opening the link in an open tab works too, and the waiting screen survives a phone reloading the tab.
+  - Metric: `chat_rooms_total{event}`. Covered by unit and e2e tests.
+  - Deferred: an optional PIN against a leaked link. The link is single-use and short-lived, so this is low value for now.
 - P4. **Friends** (paid to send a request; free to accept).
   - After a chat, either person can send "Add as friend". It needs both to accept, never one-sided.
   - Friends get a permanent private room, plus "online now" and a notification when the friend is waiting.

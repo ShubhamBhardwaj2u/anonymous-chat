@@ -12,6 +12,7 @@
  *   P chat:<id>          HASH  a, b, ipA, ipB, devA, devB, start, end, last
  *   P tx:<id>            LIST  short rolling transcript, kept only so it can be reported
  *   P lastchat:<sid>     STR   chat id of the socket's previous chat (report-after-skip)
+ *   P room:<id>          HASH  private room: devA (creator), waiting (seat waiting in it), chat, created
  *
  * Scripts touch keys they compute themselves, so they need a single Redis
  * node (or Redis Cluster with hash tags). That is the right trade-off until
@@ -169,10 +170,77 @@ if s[1] == 'CONNECTED' and s[2] then
   redis.call('HSET', P .. 'chat:' .. chat, 'end', now)
   redis.call('EXPIRE', P .. 'chat:' .. chat, ttl)
   redis.call('EXPIRE', P .. 'tx:' .. chat, ttl)
+  -- A private room is good for one chat: it is gone as soon as that chat ends.
+  local room = redis.call('HGET', P .. 'chat:' .. chat, 'room')
+  if room then redis.call('DEL', P .. 'room:' .. room) end
   return {'ended', partner, chat, s[5] or '0'}
 end
 
 local wasSearching = s[1] == 'SEARCHING' and '1' or '0'
 redis.call('HSET', skey, 'state', 'IDLE')
 return {'idle', wasSearching, s[6] or '0'}
+`;
+
+/**
+ * Enter a private room (two seats). Whoever arrives first waits; the second person starts the chat.
+ * The same browser coming back (e.g. after a reload) just takes the waiting spot again.
+ * ARGV: prefix, sid, now, roomId, chatId, allowSameDevice
+ * Returns: {'missing'} | {'invalid'} | {'gone'} | {'full'} | {'blocked'} | {'waiting'} | {'matched', partnerSid}
+ */
+export const ROOM_JOIN = `${COMMON}
+local sid = ARGV[2]
+local now = tonumber(ARGV[3])
+local id = ARGV[4]
+local chatId = ARGV[5]
+local sameDevice = ARGV[6] == '1'
+local skey = P .. 'sess:' .. sid
+local rkey = P .. 'room:' .. id
+local me = redis.call('HMGET', skey, 'state', 'ip', 'dev')
+if not me[1] then return {'missing'} end
+if me[1] ~= 'IDLE' then return {'invalid'} end
+local r = redis.call('HMGET', rkey, 'devA', 'waiting', 'chat')
+if not r[1] then return {'gone'} end
+if r[3] and r[3] ~= '' then return {'full'} end
+local w = r[2]
+if w and w ~= '' and w ~= sid then
+  local wkey = P .. 'sess:' .. w
+  local o = redis.call('HMGET', wkey, 'state', 'ip', 'dev', 'room')
+  if o[1] == 'IDLE' and o[4] == id and (sameDevice or o[3] ~= me[3]) then
+    if isBlocked(me[3], o[3]) then return {'blocked'} end
+    redis.call('HDEL', wkey, 'room')
+    redis.call('HDEL', skey, 'room')
+    redis.call('HSET', skey, 'state', 'CONNECTED', 'partner', w, 'chat', chatId, 'since', now)
+    redis.call('HSET', wkey, 'state', 'CONNECTED', 'partner', sid, 'chat', chatId, 'since', now)
+    redis.call('HSET', P .. 'chat:' .. chatId, 'a', sid, 'b', w, 'ipA', me[2], 'ipB', o[2], 'devA', me[3], 'devB', o[3],
+      'start', now, 'last', now, 'room', id)
+    redis.call('EXPIRE', P .. 'chat:' .. chatId, 86400)
+    redis.call('HSET', rkey, 'waiting', '', 'chat', chatId)
+    return {'matched', w}
+  end
+  -- The waiting seat is stale, or it is this same browser in another tab: take its place.
+  if o[4] == id then redis.call('HDEL', wkey, 'room') end
+end
+redis.call('HSET', rkey, 'waiting', sid)
+redis.call('HSET', skey, 'room', id)
+return {'waiting'}
+`;
+
+/**
+ * Stop waiting in a private room (search, cancel, disconnect). With close = '1' the room is deleted
+ * (either person may end it). ARGV: prefix, sid, close
+ * Returns: {'none'} | {'left', roomId}
+ */
+export const ROOM_LEAVE = `${COMMON}
+local sid = ARGV[2]
+local skey = P .. 'sess:' .. sid
+local id = redis.call('HGET', skey, 'room')
+if not id then return {'none'} end
+redis.call('HDEL', skey, 'room')
+local rkey = P .. 'room:' .. id
+if ARGV[3] == '1' then
+  redis.call('DEL', rkey)
+elseif redis.call('HGET', rkey, 'waiting') == sid then
+  redis.call('HSET', rkey, 'waiting', '')
+end
+return {'left', id}
 `;

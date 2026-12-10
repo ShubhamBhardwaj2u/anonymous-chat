@@ -22,6 +22,7 @@ export const metrics = {
   })),
   /** Dropped connections in a chat: 'back' = the tab came back in time, 'expired' = the chat ended. */
   drops: mk(new client.Counter({ name: 'chat_connection_drops_total', help: 'Mid-chat connection drops by outcome', labelNames: ['outcome'], registers: [registry] })),
+  rooms: mk(new client.Counter({ name: 'chat_rooms_total', help: 'Private rooms: created, or a chat started in one', labelNames: ['event'], registers: [registry] })),
   messages: mk(new client.Counter({ name: 'chat_messages_total', help: 'Messages relayed', registers: [registry] })),
   rejected: mk(new client.Counter({ name: 'chat_rejected_total', help: 'Rejected actions', labelNames: ['reason'], registers: [registry] })),
   reports: mk(new client.Counter({ name: 'chat_reports_total', help: 'User reports', labelNames: ['reason'], registers: [registry] })),

@@ -82,6 +82,8 @@ const schema = z.object({
   MAX_CONNECTIONS_PER_DEVICE: z.coerce.number().int().positive().default(6),
   MAX_CONNECTIONS_PER_IP: z.coerce.number().int().positive().default(300),
   SEARCHES_PER_MINUTE_PER_DEVICE: z.coerce.number().int().positive().default(30),
+  /** Private rooms one browser may create per hour. */
+  ROOMS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(10),
   SEARCHES_PER_MINUTE_PER_IP: z.coerce.number().int().positive().default(600),
   REPORTS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(5),
   REPORTS_PER_HOUR_PER_IP: z.coerce.number().int().positive().default(60),

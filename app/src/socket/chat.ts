@@ -64,6 +64,8 @@ const ESCALATION_MINUTES = [0, 0, 15, 60, 360, 1440];
 
 /** Refresh the Redis session TTL at most this often per socket. */
 const TOUCH_EVERY_MS = 60_000;
+/** A private room id: 128 random bits, base64url. */
+const ROOM_ID = /^[A-Za-z0-9_-]{22}$/;
 /** Explicit messages a safe-mode user is spared before the chat is ended for them. */
 const SAFE_STRIKES_TO_END = 3;
 
@@ -226,6 +228,9 @@ export class ChatService {
     on('message', (text: unknown, ack: unknown) => this.onMessage(socket, text, typeof ack === 'function' ? (ack as Ack) : noAck));
     on('typing', (isTyping: unknown) => this.onTyping(socket, isTyping === true));
     on('delivered', (ts: unknown) => this.onDelivered(socket, ts));
+    on('room_create', () => this.onRoomCreate(socket));
+    on('room_join', (id: unknown) => this.onRoomJoin(socket, id));
+    on('room_cancel', () => this.onRoomCancel(socket));
     on('report', (payload: unknown, ack: unknown) =>
       this.onReport(socket, payload, typeof ack === 'function' ? (ack as Ack) : noAck),
     );
@@ -253,6 +258,7 @@ export class ChatService {
           this.away.set(sid, { conn: socket.id, timer });
           return;
         }
+        await this.store.leaveRoom(sid); // the room stays; this tab rejoins it when it comes back
         await this.endChat(sid, 'disconnect');
         await this.store.deleteSession(sid);
       })().catch((err) => this.log.error({ err }, 'disconnect cleanup failed'));
@@ -359,6 +365,7 @@ export class ChatService {
         return void socket.emit('search_rejected', { code: 'plus', message: 'Meeting women first is a Plus feature.' });
       }
     }
+    await this.store.leaveRoom(sidOf(socket)); // searching means no longer waiting in a private room
     const saveIntro = () => Promise.all([this.store.setNote(sidOf(socket), note.note), this.store.setProfile(sidOf(socket), profile)]);
     await saveIntro();
     let res = await this.store.search(sidOf(socket), opts);
@@ -398,7 +405,7 @@ export class ChatService {
     else if (opts.strictMs > 0) retryIn(relaxAt - Date.now(), false);
   }
 
-  private async onMatched(sid: string, partner: string, common: string[]): Promise<void> {
+  private async onMatched(sid: string, partner: string, common: string[], room = false): Promise<void> {
     const local = this.seats.get(sid);
     if (local) {
       const d = local.data as SocketData;
@@ -412,9 +419,63 @@ export class ChatService {
     const [a, b, sess] = await Promise.all([this.store.getIntro(sid), this.store.getIntro(partner), this.store.getSession(sid)]);
     if (sess?.chat) await this.store.setChatIntros(sess.chat, a, b);
     const at = Date.now();
-    this.io.to(sid).emit('matched', { interests: common, at, ...b });
-    this.io.to(partner).emit('matched', { interests: common, at, ...a });
+    this.io.to(sid).emit('matched', { interests: common, at, room, ...b });
+    this.io.to(partner).emit('matched', { interests: common, at, room, ...a });
     this.log.debug({ interest: common.length > 0 }, 'matched');
+  }
+
+  // ---------------------------------------------------------- private rooms
+
+  /**
+   * A private room: a secret link for one chat with one person (see ROOM_JOIN). The creator waits in it
+   * straight away. Same 18+ pass, bans, filters and reports as random chat; it is deleted when the chat ends.
+   */
+  private async onRoomCreate(socket: Socket): Promise<void> {
+    const data = socket.data as SocketData;
+    const ban = await this.store.activeBan(data.dev, data.ip);
+    if (ban) return this.notifyBanned(data.sid, ban);
+    if (!(await this.store.hit('room:d', data.dev, this.cfg.ROOMS_PER_HOUR_PER_DEVICE, 3600))) {
+      metrics.rejected.inc({ reason: 'room_rate' });
+      return void socket.emit('room_error', { code: 'slow_down' });
+    }
+    const id = await this.store.createRoom(data.dev);
+    metrics.rooms.inc({ event: 'created' });
+    await this.enterRoom(socket, id);
+  }
+
+  private async onRoomJoin(socket: Socket, raw: unknown): Promise<void> {
+    if (typeof raw !== 'string' || !ROOM_ID.test(raw)) return void socket.emit('room_error', { code: 'gone' });
+    const data = socket.data as SocketData;
+    const ban = await this.store.activeBan(data.dev, data.ip);
+    if (ban) return this.notifyBanned(data.sid, ban);
+    if (!(await this.store.hit('search:d', data.dev, this.cfg.SEARCHES_PER_MINUTE_PER_DEVICE, 60))) {
+      return void socket.emit('room_error', { code: 'slow_down' });
+    }
+    await this.enterRoom(socket, raw);
+  }
+
+  private async enterRoom(socket: Socket, id: string): Promise<void> {
+    const data = socket.data as SocketData;
+    clearTimeout(data.fallbackTimer);
+    await this.endChat(data.sid, 'skip'); // stop a search (or chat) this tab was in
+    await this.store.leaveRoom(data.sid);
+    let res = await this.store.joinRoom(data.sid, id, this.cfg.ALLOW_SAME_DEVICE_MATCH);
+    if (res.kind === 'missing') {
+      await this.store.createSession(data.sid, data.ip, data.dev, socket.id);
+      res = await this.store.joinRoom(data.sid, id, this.cfg.ALLOW_SAME_DEVICE_MATCH);
+    }
+    if (res.kind === 'waiting') return void socket.emit('room', { id });
+    if (res.kind === 'matched') {
+      metrics.rooms.inc({ event: 'chat' });
+      socket.emit('room', { id });
+      return this.onMatched(data.sid, res.partner, [], true);
+    }
+    socket.emit('room_error', { code: res.kind === 'missing' || res.kind === 'invalid' ? 'retry' : res.kind });
+  }
+
+  /** Either person may end a room before the chat starts: the link stops working for both. */
+  private async onRoomCancel(socket: Socket): Promise<void> {
+    await this.store.leaveRoom(sidOf(socket), true);
   }
 
   private async onCancel(socket: Socket): Promise<void> {

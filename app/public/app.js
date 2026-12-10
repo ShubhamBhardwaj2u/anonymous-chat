@@ -525,15 +525,22 @@ function connect() {
 
   socket.on('banned', (b) => showBanned(b));
 
-  socket.on('room', ({ id } = {}) => {
+  socket.on('room', ({ id, pin } = {}) => {
     if (phase !== 'room' || !ROOM_RE.test(id || '')) return;
     const created = !room?.id; // we asked for a new room (not joining someone's link)
-    room = { id, mine: created || room?.mine };
+    room = { id, mine: created || room?.mine, pin: pin || room?.pin };
     sessionStorage.setItem('room', JSON.stringify(room));
     els.messages.replaceChildren(roomCard(room));
   });
 
-  socket.on('room_error', ({ code } = {}) => {
+  socket.on('room_error', ({ code, triesLeft } = {}) => {
+    if (code === 'bad_pin' && phase === 'room' && room?.id && !room.mine) {
+      // Back to the invite to try again (the room stays open for the person waiting).
+      const id = room.id;
+      room = null;
+      sessionStorage.removeItem('room');
+      return showInvite(id, `Wrong PIN. ${triesLeft === 1 ? '1 try' : `${Number(triesLeft) || 0} tries`} left.`);
+    }
     room = null;
     sessionStorage.removeItem('room');
     if (phase !== 'room') return;
@@ -629,14 +636,16 @@ const ROOM_ERRORS = {
   full: 'This private chat already has two people in it.',
   blocked: 'You can\'t join this private chat.',
   slow_down: 'Too many private chats for now. Please try again later.',
+  locked: 'Someone entered the wrong PIN too many times, so this private chat was closed. Create a new one.',
+  not_now: 'Private chats are paused on this browser for a day after a report. You can still chat with strangers.',
   retry: 'Something went wrong. Please try again.',
 };
 const roomLink = (id) => `${location.origin}/#room=${id}`;
 
 /** Create a private room (no id) or join one from a link. */
-async function startRoom(joinId = null) {
+async function startRoom(joinId = null, pin = '') {
   try { await ensurePass(); } catch { return; }
-  room = joinId ? { id: joinId, mine: false } : null;
+  room = joinId ? { id: joinId, mine: false, pin } : null;
   show('chat');
   els.messages.replaceChildren();
   setPhase('room');
@@ -645,7 +654,7 @@ async function startRoom(joinId = null) {
 }
 
 function emitRoom() {
-  if (room?.id) socket.emit('room_join', room.id);
+  if (room?.id) socket.emit('room_join', { id: room.id, pin: room.pin });
   else socket.emit('room_create');
 }
 
@@ -659,14 +668,14 @@ function cancelRoom() {
 }
 
 /** The waiting screen: the link to share (for the creator), and who we are waiting for. */
-function roomCard({ id, mine }) {
+function roomCard({ id, mine, pin }) {
   const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
   const card = mk('div', 'room-card');
   const icon = mk('div', 'room-icon');
   icon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
   card.append(icon, mk('h2', '', mine ? 'Your private chat' : 'Private chat'));
   if (mine) {
-    card.append(mk('p', 'muted', 'Send this link to one person. It works for one chat, and nothing is saved.'));
+    card.append(mk('p', 'muted', 'Send both to one person, ideally in different ways (say the PIN on a call). The link works for one chat.'));
     const link = mk('input', 'room-link');
     link.readOnly = true;
     link.value = roomLink(id);
@@ -687,10 +696,23 @@ function roomCard({ id, mine }) {
       row.append(share);
     }
     card.append(link, row);
+    if (pin) {
+      const box = mk('div', 'room-pin');
+      box.id = 'roomPinShow';
+      box.append(mk('span', 'room-pin-label', 'PIN'), mk('span', 'room-pin-code', `${pin.slice(0, 3)} ${pin.slice(3)}`));
+      const copyPin = mk('button', 'btn btn-quiet', 'Copy PIN');
+      copyPin.type = 'button';
+      copyPin.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(pin); copyPin.textContent = 'Copied ✓'; setTimeout(() => { copyPin.textContent = 'Copy PIN'; }, 2000); }
+        catch { /* the PIN is on screen to read out */ }
+      });
+      box.append(copyPin);
+      card.append(box);
+    }
   }
   const wait = mk('p', 'room-wait');
   wait.append(Object.assign(document.createElement('span'), { className: 'spinner' }), mine ? 'Waiting for your friend to open it…' : 'Waiting for the person who invited you…');
-  card.append(wait, mk('p', 'tiny muted', 'You can leave this screen to share the link. Come back here and the chat starts when they join.'));
+  card.append(wait, mk('p', 'tiny muted', 'You can leave to share them. The chat starts when they join.'), safetyLine());
   const cancel = mk('button', 'btn btn-quiet', 'Cancel');
   cancel.type = 'button';
   cancel.id = 'roomCancelBtn';
@@ -700,25 +722,52 @@ function roomCard({ id, mine }) {
 }
 
 /** Someone opened a private chat link: say what it is before joining (the 18+ check comes with Join). */
-function showInvite(id) {
+function showInvite(id, error = '') {
   show('chat');
   setPhase('invite');
   const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
-  const card = mk('div', 'room-card');
+  const card = mk('form', 'room-card');
+  card.noValidate = true;
   const icon = mk('div', 'room-icon');
   icon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+  const pin = mk('input', 'room-pin-input');
+  Object.assign(pin, { id: 'roomPin', inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 6, placeholder: '••••••', required: true });
+  pin.setAttribute('aria-label', 'PIN');
+  pin.setAttribute('pattern', '[0-9]{6}');
+  const msg = mk('p', 'room-pin-error', error);
+  msg.id = 'roomPinError';
+  msg.setAttribute('role', 'alert');
   const join = mk('button', 'btn btn-primary', 'Join private chat');
-  join.type = 'button';
+  join.type = 'submit';
   join.id = 'roomJoinBtn';
-  join.addEventListener('click', () => startRoom(id));
+  join.disabled = true;
+  pin.addEventListener('input', () => {
+    pin.value = pin.value.replace(/\D/g, '').slice(0, 6);
+    join.disabled = pin.value.length !== 6;
+    msg.textContent = '';
+  });
+  card.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (pin.value.length === 6) startRoom(id, pin.value);
+  });
   const no = mk('button', 'btn', 'Not now');
   no.type = 'button';
   no.addEventListener('click', () => goHome());
   const row = mk('div', 'room-actions');
   row.append(join, no);
   card.append(icon, mk('h2', '', 'You\'re invited to a private chat'),
-    mk('p', 'muted', 'A one-on-one chat with the person who sent you this link. 18+ only. Nothing is saved, and you can report or leave at any time.'), row);
+    mk('p', 'muted', 'A one-on-one chat with the person who sent you this link. Enter the PIN they gave you. 18+ only.'),
+    pin, msg, row, safetyLine());
   els.messages.replaceChildren(card);
+  if (!touch) pin.focus();
+}
+
+/** Private is not unmoderated: said on every private chat screen. */
+function safetyLine() {
+  const p = document.createElement('p');
+  p.className = 'tiny muted room-safety';
+  p.textContent = '🛡️ Same rules, filters and Report button as every chat. Illegal activity is reported to the authorities.';
+  return p;
 }
 
 // ------------------------------------------------------------------- actions

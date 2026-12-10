@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { LEAVE, ROOM_JOIN, ROOM_LEAVE, SEARCH } from './lua.js';
 import type { Gender, Profile } from './profile.js';
@@ -43,6 +43,8 @@ export type SearchResult =
 
 export type RoomJoinResult =
   | { kind: 'missing' | 'invalid' | 'gone' | 'full' | 'blocked' | 'waiting' }
+  | { kind: 'bad_pin'; triesLeft: number }
+  | { kind: 'locked'; waiting: string }
   | { kind: 'matched'; partner: string; chatId: string };
 
 /** An unused private room link stops working after this. */
@@ -101,6 +103,8 @@ export interface Report {
   reportedNote?: string;
   reportedGender?: Gender;
   reportedCountry?: string;
+  /** The chat was a private one (a room link), not a random match. */
+  privateChat?: boolean;
   /** Appeals filed by the reported user against the ban this report caused. */
   appealIds?: string[];
 }
@@ -252,18 +256,20 @@ export class Store {
   // ----------------------------------------------------------- private rooms
 
   /** A new private room (two seats, one chat). The id is the secret in the link: 128 random bits. */
-  async createRoom(dev: string): Promise<string> {
-    const id = randomBytes(16).toString('base64url');
+  /** @param pin a keyed hash of the room's PIN (see pinHash) */
+  async createRoom(dev: string, id: string, pin: string): Promise<void> {
     const key = this.k('room', id);
-    await this.redis.multi().hset(key, { devA: dev, waiting: '', created: Date.now() }).expire(key, ROOM_TTL).exec();
-    return id;
+    await this.redis.multi().hset(key, { devA: dev, waiting: '', created: Date.now(), pin }).expire(key, ROOM_TTL).exec();
   }
 
-  async joinRoom(sid: string, roomId: string, allowSameDevice: boolean): Promise<RoomJoinResult> {
+  /** @param pin a keyed hash of the PIN the joiner typed */
+  async joinRoom(sid: string, roomId: string, allowSameDevice: boolean, pin: string, pinTries: number): Promise<RoomJoinResult> {
     const chatId = randomUUID();
-    const res = (await this.redis.eval(ROOM_JOIN, 0, this.prefix, sid, Date.now(), roomId, chatId, allowSameDevice ? '1' : '0')) as string[];
+    const res = (await this.redis.eval(ROOM_JOIN, 0, this.prefix, sid, Date.now(), roomId, chatId, allowSameDevice ? '1' : '0', pin, pinTries)) as string[];
     if (res[0] === 'matched') return { kind: 'matched', partner: res[1]!, chatId };
-    return { kind: res[0] as Exclude<RoomJoinResult['kind'], 'matched'> };
+    if (res[0] === 'bad_pin') return { kind: 'bad_pin', triesLeft: Number(res[1]) };
+    if (res[0] === 'locked') return { kind: 'locked', waiting: res[1] ?? '' };
+    return { kind: res[0] as 'missing' | 'invalid' | 'gone' | 'full' | 'blocked' | 'waiting' };
   }
 
   /** Stop waiting in a room; `close` deletes the room for both people. Returns the room id, if any. */
@@ -461,6 +467,11 @@ export class Store {
       .zcard(key)
       .exec();
     return Number(res?.[3]?.[1] ?? 1);
+  }
+
+  /** Whether anyone reported this device in the last 24h (such a device may not open private chats). */
+  async reportedRecently(dev: string): Promise<boolean> {
+    return (await this.redis.zcount(this.k('reported', dev), Date.now() - DAY * 1000, '+inf')) > 0;
   }
 
   /** A dismissed report no longer counts toward the reported device's escalation. */

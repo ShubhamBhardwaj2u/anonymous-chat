@@ -35,6 +35,11 @@ function verify(kind: string, token: unknown, secret: string, maxLen: number): s
   return body;
 }
 
+/** What a room keeps instead of its PIN: a keyed hash, so a Redis dump does not reveal PINs. */
+export function pinHash(roomId: string, pin: string, secret: string): string {
+  return sign('pin', `${roomId}.${pin}`, secret).toString('base64url');
+}
+
 export function signPass(payload: PassPayload, secret: string): string {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   return `${body}.${sign('pass', body, secret).toString('base64url')}`;

@@ -464,3 +464,15 @@ body.in-chat .chat { height: auto; flex: 1; }
 .room-card .tiny { max-width: 320px; }
 .room-card .btn-quiet { background: none; border: 0; box-shadow: none; color: var(--muted); font-weight: 600; min-height: 0; padding: 6px 14px; }
 .room-card .btn-quiet:hover { color: var(--text); }
+/* Private chat PIN: shown big to the creator, typed by the friend. */
+.room-pin { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 8px 8px 14px; border-radius: 12px; background: var(--accent-soft); }
+.room-pin-label { font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--accent-ink); }
+.room-pin-code { flex: 1; font: 700 22px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .12em; color: var(--text); text-align: left; }
+.room-pin .btn-quiet { color: var(--accent-ink); }
+.room-pin-input { width: 100%; max-width: 220px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); color: var(--text);
+  font: 700 22px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .35em; text-align: center; text-indent: .35em; outline: none; }
+.room-pin-input:focus { border-color: var(--accent); }
+.room-pin-input::placeholder { color: var(--muted); opacity: .5; }
+.room-pin-error { color: var(--danger); font-size: 13px; font-weight: 600; min-height: 0; }
+.room-pin-error:empty { display: none; }
+.room-safety { max-width: 340px; }

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { Logger } from 'pino';
 import type { Server, Socket } from 'socket.io';
 import type { Config } from '../config.js';
@@ -6,7 +6,7 @@ import { ContentFilter, normaliseTags } from '../core/filter.js';
 import { clientIp, hashIp } from '../core/ip.js';
 import { metrics } from '../core/metrics.js';
 import { checkNote } from '../core/note.js';
-import { readAccount, readPass, readResume, signResume } from '../core/pass.js';
+import { pinHash, readAccount, readPass, readResume, signResume } from '../core/pass.js';
 import { parseProfile } from '../core/profile.js';
 import { isExplicit } from '../core/safe.js';
 import {
@@ -434,41 +434,66 @@ export class ChatService {
     const data = socket.data as SocketData;
     const ban = await this.store.activeBan(data.dev, data.ip);
     if (ban) return this.notifyBanned(data.sid, ban);
-    if (!(await this.store.hit('room:d', data.dev, this.cfg.ROOMS_PER_HOUR_PER_DEVICE, 3600))) {
+    // Someone reported in the last day can still chat at random, but not open private chats.
+    if (await this.store.reportedRecently(data.dev)) {
+      metrics.rejected.inc({ reason: 'room_reported' });
+      return void socket.emit('room_error', { code: 'not_now' });
+    }
+    if (
+      !(await this.store.hit('room:d', data.dev, this.cfg.ROOMS_PER_HOUR_PER_DEVICE, 3600)) ||
+      !(await this.store.hit('roomday:d', data.dev, this.cfg.ROOMS_PER_DAY_PER_DEVICE, 86400))
+    ) {
       metrics.rejected.inc({ reason: 'room_rate' });
       return void socket.emit('room_error', { code: 'slow_down' });
     }
-    const id = await this.store.createRoom(data.dev);
+    const id = randomBytes(16).toString('base64url');
+    const pin = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    await this.store.createRoom(data.dev, id, pinHash(id, pin, this.cfg.SESSION_SECRET));
     metrics.rooms.inc({ event: 'created' });
-    await this.enterRoom(socket, id);
+    await this.enterRoom(socket, id, pin, true);
   }
 
   private async onRoomJoin(socket: Socket, raw: unknown): Promise<void> {
-    if (typeof raw !== 'string' || !ROOM_ID.test(raw)) return void socket.emit('room_error', { code: 'gone' });
+    const { id, pin } = (raw && typeof raw === 'object' ? raw : {}) as { id?: unknown; pin?: unknown };
+    if (typeof id !== 'string' || !ROOM_ID.test(id)) return void socket.emit('room_error', { code: 'gone' });
     const data = socket.data as SocketData;
     const ban = await this.store.activeBan(data.dev, data.ip);
     if (ban) return this.notifyBanned(data.sid, ban);
-    if (!(await this.store.hit('search:d', data.dev, this.cfg.SEARCHES_PER_MINUTE_PER_DEVICE, 60))) {
+    if (!(await this.store.hit('roomjoin:d', data.dev, this.cfg.ROOM_JOINS_PER_HOUR_PER_DEVICE, 3600))) {
+      metrics.rejected.inc({ reason: 'room_join_rate' });
       return void socket.emit('room_error', { code: 'slow_down' });
     }
-    await this.enterRoom(socket, raw);
+    await this.enterRoom(socket, id, typeof pin === 'string' && /^\d{6}$/.test(pin) ? pin : '');
   }
 
-  private async enterRoom(socket: Socket, id: string): Promise<void> {
+  private async enterRoom(socket: Socket, id: string, pin: string, created = false): Promise<void> {
     const data = socket.data as SocketData;
     clearTimeout(data.fallbackTimer);
     await this.endChat(data.sid, 'skip'); // stop a search (or chat) this tab was in
     await this.store.leaveRoom(data.sid);
-    let res = await this.store.joinRoom(data.sid, id, this.cfg.ALLOW_SAME_DEVICE_MATCH);
+    const hash = pinHash(id, pin, this.cfg.SESSION_SECRET);
+    const join = () => this.store.joinRoom(data.sid, id, this.cfg.ALLOW_SAME_DEVICE_MATCH, hash, this.cfg.ROOM_PIN_TRIES);
+    let res = await join();
     if (res.kind === 'missing') {
       await this.store.createSession(data.sid, data.ip, data.dev, socket.id);
-      res = await this.store.joinRoom(data.sid, id, this.cfg.ALLOW_SAME_DEVICE_MATCH);
+      res = await join();
     }
-    if (res.kind === 'waiting') return void socket.emit('room', { id });
+    // Only the creator is told the PIN (once, when the room is made); they pass it on themselves.
+    const info = created ? { id, pin } : { id };
+    if (res.kind === 'waiting') return void socket.emit('room', info);
     if (res.kind === 'matched') {
       metrics.rooms.inc({ event: 'chat' });
-      socket.emit('room', { id });
+      socket.emit('room', info);
       return this.onMatched(data.sid, res.partner, [], true);
+    }
+    if (res.kind === 'bad_pin') {
+      metrics.rooms.inc({ event: 'bad_pin' });
+      return void socket.emit('room_error', { code: 'bad_pin', triesLeft: res.triesLeft });
+    }
+    if (res.kind === 'locked') {
+      metrics.rooms.inc({ event: 'locked' });
+      if (res.waiting) this.io.to(res.waiting).emit('room_error', { code: 'locked' });
+      return void socket.emit('room_error', { code: 'locked' });
     }
     socket.emit('room_error', { code: res.kind === 'missing' || res.kind === 'invalid' ? 'retry' : res.kind });
   }
@@ -662,6 +687,7 @@ export class ChatService {
     source: 'user' | 'filter';
   }): Promise<void> {
     const severe = SEVERE_REASONS.has(r.reason);
+    const privateChat = await this.store.isRoomChat(r.chatId);
     const distinct = await this.store.recordReportAgainst(r.reportedDevice, r.reporterDevice);
     let minutes = ESCALATION_MINUTES[Math.min(distinct, ESCALATION_MINUTES.length - 1)] ?? 0;
     if (severe) minutes = Math.max(minutes, 60);
@@ -684,8 +710,10 @@ export class ChatService {
         reason: r.reason,
         details: r.details,
         source: r.source,
-        // Reports from women are reviewed first (safe mode promise).
-        priority: severe || distinct >= 4 || r.source === 'filter' || r.reporterGender === 'f' ? 'high' : 'normal',
+        // Reports from women are reviewed first (safe mode promise), and so are private chats: people
+        // could use them to plan harm out of sight, so moderators look at those reports early.
+        priority: severe || privateChat || distinct >= 4 || r.source === 'filter' || r.reporterGender === 'f' ? 'high' : 'normal',
+        ...(privateChat ? { privateChat } : {}),
         reporterIp: r.reporterIp,
         reportedIp: r.reportedIp,
         reporterDevice: r.reporterDevice,

@@ -288,26 +288,40 @@ describe.skipIf(!pw)('in a real browser', () => {
       await page.click('#ageContinue');
     }
   }
-  async function createRoom(page: Page): Promise<string> {
+  /** Makes a private chat; returns its link and PIN as the creator sees them. */
+  async function createRoom(page: Page): Promise<{ link: string; pin: string }> {
     await page.click('#roomBtn');
     await passAgeGate(page);
     await page.waitForSelector('.room-link');
-    return page.locator('.room-link').inputValue();
+    const pin = (await page.locator('.room-pin-code').innerText()).replace(/\s/g, '');
+    expect(pin).toMatch(/^\d{6}$/);
+    return { link: (await page.locator('.room-link').inputValue()).replace(/^https?:\/\/[^/]+/, base), pin };
+  }
+  /** Opens the link, types the PIN and joins. */
+  async function joinRoom(page: Page, link: string, pin: string) {
+    await page.goto(link);
+    await page.waitForSelector('#roomJoinBtn');
+    expect(await page.locator('#roomJoinBtn').isDisabled()).toBe(true); // no PIN yet
+    await page.fill('#roomPin', pin);
+    await page.click('#roomJoinBtn');
+    await passAgeGate(page);
   }
 
   it('private chat: share a link, the friend joins, they chat, the link then stops working', async () => {
     await start();
     const host = await stranger();
-    const link = await createRoom(host);
+    const { link, pin } = await createRoom(host);
     expect(link).toMatch(/\/#room=[A-Za-z0-9_-]{22}$/);
+    expect(link).not.toContain(pin); // the PIN travels separately
     expect(await host.locator('#statusText').innerText()).toContain('Private chat');
 
     const friend = await stranger();
-    await friend.goto(link.replace(/^https?:\/\/[^/]+/, base));
-    await friend.waitForSelector('#roomJoinBtn');
+    // The link alone is not enough: a wrong PIN is refused and the friend can try again.
+    await joinRoom(friend, link, pin === '000000' ? '111111' : '000000');
     expect(friend.url()).not.toContain('room='); // the secret is taken out of the address bar
+    await expect.poll(() => friend.locator('#roomPinError').innerText()).toBe('Wrong PIN. 4 tries left.');
+    await friend.fill('#roomPin', pin);
     await friend.click('#roomJoinBtn');
-    await passAgeGate(friend);
     await host.waitForSelector('#input:not([disabled])');
     await friend.waitForSelector('#input:not([disabled])');
     expect(await host.locator('.intro-kicker').innerText()).toMatch(/private chat with/i);
@@ -326,37 +340,32 @@ describe.skipIf(!pw)('in a real browser', () => {
     // A fresh tab that loads the link directly (not a hash change in an open tab).
     const late = await (await stranger()).context().newPage();
     late.on('pageerror', (e: Error) => errors.push(e.message));
-    await late.goto(link.replace(/^https?:\/\/[^/]+/, base));
-    await late.click('#roomJoinBtn');
-    await passAgeGate(late);
+    await joinRoom(late, link, pin);
     await expect.poll(() => late.locator('#messages').innerText()).toContain('has ended or expired');
   });
 
   it('private chat: cancelling the wait turns the link off', async () => {
     await start();
     const host = await stranger();
-    const link = await createRoom(host);
+    const { link, pin } = await createRoom(host);
     await host.click('#roomCancelBtn');
     await host.waitForSelector('#startBtn');
     const friend = await stranger();
-    await friend.goto(link.replace(/^https?:\/\/[^/]+/, base));
-    await friend.click('#roomJoinBtn');
-    await passAgeGate(friend);
+    await joinRoom(friend, link, pin);
     await expect.poll(() => friend.locator('#messages').innerText()).toContain('has ended or expired');
   });
 
   it('private chat: the host\'s phone reloads while waiting, and the friend still gets in', async () => {
     await start();
     const host = await stranger({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
-    const link = await createRoom(host);
+    const { link, pin } = await createRoom(host);
     expect(await host.locator('#composer').isVisible()).toBe(false); // nothing to type while waiting
     await host.reload();
     await host.waitForSelector('.room-link');
     expect(await host.locator('.room-link').inputValue()).toBe(link);
+    expect((await host.locator('.room-pin-code').innerText()).replace(/\s/g, '')).toBe(pin); // still shown after the reload
     const friend = await stranger();
-    await friend.goto(link.replace(/^https?:\/\/[^/]+/, base));
-    await friend.click('#roomJoinBtn');
-    await passAgeGate(friend);
+    await joinRoom(friend, link, pin);
     await host.waitForSelector('#input:not([disabled])');
     await friend.waitForSelector('#input:not([disabled])');
   });

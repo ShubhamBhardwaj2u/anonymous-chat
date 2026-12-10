@@ -82,8 +82,13 @@ const schema = z.object({
   MAX_CONNECTIONS_PER_DEVICE: z.coerce.number().int().positive().default(6),
   MAX_CONNECTIONS_PER_IP: z.coerce.number().int().positive().default(300),
   SEARCHES_PER_MINUTE_PER_DEVICE: z.coerce.number().int().positive().default(30),
-  /** Private rooms one browser may create per hour. */
-  ROOMS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(10),
+  /** Private rooms one browser may create per hour and per day (they are for friends, not for crowds). */
+  ROOMS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(3),
+  ROOMS_PER_DAY_PER_DEVICE: z.coerce.number().int().positive().default(10),
+  /** Wrong PINs that close a private room for good. */
+  ROOM_PIN_TRIES: z.coerce.number().int().positive().default(5),
+  /** Attempts to join private rooms per browser per hour (right or wrong PIN). */
+  ROOM_JOINS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(20),
   SEARCHES_PER_MINUTE_PER_IP: z.coerce.number().int().positive().default(600),
   REPORTS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(5),
   REPORTS_PER_HOUR_PER_IP: z.coerce.number().int().positive().default(60),

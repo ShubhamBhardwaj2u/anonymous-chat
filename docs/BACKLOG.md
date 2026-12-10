@@ -37,6 +37,11 @@ Collected while building and testing v2. Fix in the next round.
 22. Brand name and domain. "Anonymous Chat" is a placeholder.
 23. Fill in the Terms and Privacy placeholders, then have a lawyer review them.
 24. Set up the NCMEC / India reporting channels, Turnstile keys, the blocked-terms list, and an uptime monitor.
+64. **India legal duties (ask a lawyer before launch).** Moderation can't make planning crime impossible, but the law expects us to respond.
+    - IT Rules 2021: publish a Grievance Officer with contact details; acknowledge complaints in 24h and resolve them in 15 days.
+    - A written process for law-enforcement requests: who answers, what we can share (reports with transcripts for 30 days, ban records, device and IP hashes), and how to preserve data on request.
+    - CERT-In directions (2022): may require keeping some logs (e.g. connection logs) for 180 days and reporting cyber incidents within 6 hours. Decide with the lawyer what metadata to keep, because today we keep almost nothing. Never keep message content.
+65. Review blocked-terms regularly, including terms for planning violence or selling illegal goods, not only CSAM and spam.
 25. ✅ **CI security scan fails** on the `cross-spawn` bug inside the npm copy bundled with the Node.js base image (Windows-only, not exploitable here, but it blocks publishing). Fix: remove npm and corepack from the final image.
 
 ## Round 2: full code review (2026-12-07)
@@ -132,13 +137,19 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
   - The same browser rejoins with a short-lived, signed resume token, and queued messages are delivered on return (still never stored after the chat).
   - Ends normally after the grace period. Add tests.
 - P3. ✅ **Private rooms** (free; brings new users in by invitation). See ARCHITECTURE "Private chats".
-  - "Chat privately with a friend" on the home page gives a one-time link (`/#room=<id>`, 128-bit random id).
+  - "Chat privately with a friend" on the home page gives a one-time link (`/#room=<id>`, 128-bit random id) and a 6-digit PIN.
+  - ✅ **PIN:** the friend needs the link and the PIN. 5 wrong PINs close the room for good (the creator is told). The PIN is stored only as a keyed hash. The creator is told to send the two in different ways.
   - Exactly 2 seats: the room is used up once the friend joins, and deleted when that chat ends. It is also deleted when the creator cancels, and expires after 24h unused.
-  - Same 18+ gate, bans, rate limits (10 rooms an hour per device) and Report button as random chat. A report ends the chat, which closes the room.
+  - ✅ **Against misuse (e.g. planning crime):**
+    - Same 18+ gate, bans, message filters and Report button as random chat. A report ends the chat, which closes the room.
+    - Reports from private chats are high priority and tagged "private chat" in the admin console.
+    - A browser reported in the last 24h can't open private chats (random chat still works).
+    - Limits per browser: 3 rooms an hour, 10 a day, 20 join attempts an hour.
+    - Every private chat screen says the same rules apply and illegal activity is reported. The Terms and Guidelines say so too.
+    - Not done, on purpose: reading or storing private messages. That would break "messages are never stored" and is not required by law. See #64 for the legal duties.
   - No random chat starts after a private one ("Leave" and "Home" instead of "Skip" and "New").
-  - Opening the link in an open tab works too, and the waiting screen survives a phone reloading the tab.
-  - Metric: `chat_rooms_total{event}`. Covered by unit and e2e tests.
-  - Deferred: an optional PIN against a leaked link. The link is single-use and short-lived, so this is low value for now.
+  - Opening the link in an open tab works too, and the waiting screen (with the PIN) survives a phone reloading the tab.
+  - Metric: `chat_rooms_total{event="created"|"chat"|"bad_pin"|"locked"}`. Covered by unit and e2e tests.
 - P4. **Friends** (paid to send a request; free to accept).
   - After a chat, either person can send "Add as friend". It needs both to accept, never one-sided.
   - Friends get a permanent private room, plus "online now" and a notification when the friend is waiting.

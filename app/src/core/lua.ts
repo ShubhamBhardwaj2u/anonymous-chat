@@ -184,8 +184,9 @@ return {'idle', wasSearching, s[6] or '0'}
 /**
  * Enter a private room (two seats). Whoever arrives first waits; the second person starts the chat.
  * The same browser coming back (e.g. after a reload) just takes the waiting spot again.
- * ARGV: prefix, sid, now, roomId, chatId, allowSameDevice
+ * ARGV: prefix, sid, now, roomId, chatId, allowSameDevice, pinHash, pinTries
  * Returns: {'missing'} | {'invalid'} | {'gone'} | {'full'} | {'blocked'} | {'waiting'} | {'matched', partnerSid}
+ *   | {'bad_pin', triesLeft} | {'locked', waitingSid} (too many wrong PINs: the room is deleted)
  */
 export const ROOM_JOIN = `${COMMON}
 local sid = ARGV[2]
@@ -201,6 +202,18 @@ if me[1] ~= 'IDLE' then return {'invalid'} end
 local r = redis.call('HMGET', rkey, 'devA', 'waiting', 'chat')
 if not r[1] then return {'gone'} end
 if r[3] and r[3] ~= '' then return {'full'} end
+-- The PIN (a keyed hash of it). Too many wrong ones delete the room: guessing can't succeed.
+if redis.call('HGET', rkey, 'pin') ~= ARGV[7] then
+  local fails = redis.call('HINCRBY', rkey, 'fails', 1)
+  local tries = tonumber(ARGV[8])
+  if fails >= tries then
+    redis.call('DEL', rkey)
+    local wl = r[2] or ''
+    if wl ~= '' then redis.call('HDEL', P .. 'sess:' .. wl, 'room') end
+    return {'locked', wl}
+  end
+  return {'bad_pin', tostring(tries - fails)}
+end
 local w = r[2]
 if w and w ~= '' and w ~= sid then
   local wkey = P .. 'sess:' .. w

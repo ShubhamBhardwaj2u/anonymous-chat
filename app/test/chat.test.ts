@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { io as ioClient } from 'socket.io-client';
+import { Redis } from 'ioredis';
 import {
   boot,
   client,
@@ -13,6 +14,7 @@ import {
   noEvent,
   once,
   pair,
+  redisUrl,
   shutdownAll,
   sleep,
   type TestClient,
@@ -636,18 +638,22 @@ describe('coming back after a dropped connection', () => {
 
 describe('private rooms', () => {
   // A secret link for one chat with one person. Same pass, filters and reports as random chat.
-  async function createRoom(c: TestClient): Promise<string> {
-    const room = once<{ id: string }>(c, 'room');
+  // A room is its id (in the link) plus a 6-digit PIN the creator passes on separately.
+  type Room = { id: string; pin: string };
+  async function createRoom(c: TestClient): Promise<Room> {
+    const room = once<Room>(c, 'room');
     c.emit('room_create');
-    const { id } = await room;
-    expect(id).toMatch(/^[A-Za-z0-9_-]{22}$/); // 128 random bits
-    return id;
+    const r = await room;
+    expect(r.id).toMatch(/^[A-Za-z0-9_-]{22}$/); // 128 random bits
+    expect(r.pin).toMatch(/^\d{6}$/);
+    return r;
   }
-  async function joinRoom(c: TestClient, id: string) {
+  async function joinRoom(c: TestClient, room: Room) {
     const m = once(c, 'matched');
-    c.emit('room_join', id);
+    c.emit('room_join', room);
     return m;
   }
+  const wrongPin = (room: Room) => ({ id: room.id, pin: room.pin === '000000' ? '111111' : '000000' });
 
   it('creator waits, friend joins, they chat; the room is gone after the chat', async () => {
     const { port } = await boot();
@@ -690,7 +696,7 @@ describe('private rooms', () => {
     const b = await client(port);
     const waiting = once(b, 'room');
     b.emit('room_join', id);
-    expect(await waiting).toEqual({ id }); // the friend now waits
+    expect(await waiting).toEqual({ id: id.id }); // the friend now waits (and is not told the PIN)
     const a2 = await client(port, a.ip, a.device); // the creator comes back
     const mb = once(b, 'matched');
     await joinRoom(a2, id);
@@ -727,7 +733,7 @@ describe('private rooms', () => {
   it('refuses bad ids, limits room creation, and searching leaves the room', async () => {
     const { port } = await boot({ ROOMS_PER_HOUR_PER_DEVICE: '2' });
     const a = await client(port);
-    for (const bad of ['short', 42, { id: 'x' }, 'A'.repeat(22)]) {
+    for (const bad of ['short', 42, { id: 'x' }, 'A'.repeat(22), { id: 'A'.repeat(22), pin: '123456' }]) {
       const err = once(a, 'room_error');
       a.emit('room_join', bad);
       expect(await err).toEqual({ code: 'gone' });
@@ -751,10 +757,14 @@ describe('private rooms', () => {
     const { port } = await boot();
     const { a, b } = await pair(port);
     expect((await emitAck(b, 'report', { reason: 'harassment' })).ok).toBe(true);
-    const id = await createRoom(a);
-    const err = once(b, 'room_error');
-    b.emit('room_join', id);
+    const id = await createRoom(b);
+    const err = once(a, 'room_error');
+    a.emit('room_join', id);
     expect(await err).toEqual({ code: 'blocked' });
+    // Someone reported in the last day cannot open private chats (random chat still works).
+    const notNow = once(a, 'room_error');
+    a.emit('room_create');
+    expect(await notNow).toEqual({ code: 'not_now' });
 
     // A report inside a room ends the chat and deletes the room.
     const c = await client(port);
@@ -762,10 +772,69 @@ describe('private rooms', () => {
     const id2 = await createRoom(c);
     await joinRoom(d, id2);
     expect((await emitAck(d, 'report', { reason: 'spam' })).ok).toBe(true);
+    // Moderators see it came from a private chat, and look at it first.
+    const reports = (await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json()) as Array<{ reason: string; privateChat?: boolean; priority: string }>;
+    expect(reports.find((r) => r.reason === 'spam')).toMatchObject({ privateChat: true, priority: 'high' });
+    expect(reports.find((r) => r.reason === 'harassment')?.privateChat).toBeUndefined();
     const e = await client(port);
     const gone = once(e, 'room_error');
     e.emit('room_join', id2);
     expect(await gone).toEqual({ code: 'gone' });
+  });
+
+  it('the link alone is not enough: a wrong PIN is refused, and too many close the room', async () => {
+    const { port } = await boot({ ROOM_PIN_TRIES: '4' });
+    const a = await client(port);
+    const room = await createRoom(a);
+    const b = await client(port);
+    for (const left of [3, 2]) {
+      const err = once(b, 'room_error');
+      b.emit('room_join', wrongPin(room));
+      expect(await err).toEqual({ code: 'bad_pin', triesLeft: left });
+    }
+    const err = once(b, 'room_error');
+    b.emit('room_join', { id: room.id }); // no PIN at all counts as wrong
+    expect(await err).toEqual({ code: 'bad_pin', triesLeft: 1 });
+    // The last wrong try closes the room, and the creator is told.
+    const told = once(a, 'room_error');
+    const locked = once(b, 'room_error');
+    b.emit('room_join', wrongPin(room));
+    expect(await locked).toEqual({ code: 'locked' });
+    expect(await told).toEqual({ code: 'locked' });
+    // Even the right PIN no longer works.
+    const c = await client(port);
+    const gone = once(c, 'room_error');
+    c.emit('room_join', room);
+    expect(await gone).toEqual({ code: 'gone' });
+  });
+
+  it('the PIN is not kept in Redis in plain text', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const room = await createRoom(a);
+    const r = new Redis(redisUrl());
+    const stored = await r.hgetall(`test:room:${room.id}`);
+    await r.quit();
+    expect(stored.pin).toBeTruthy();
+    expect(JSON.stringify(stored)).not.toContain(room.pin);
+  });
+
+  it('limits how many rooms one browser makes in a day, and how often it tries to join', async () => {
+    const { port } = await boot({ ROOMS_PER_DAY_PER_DEVICE: '1', ROOM_JOINS_PER_HOUR_PER_DEVICE: '2' });
+    const a = await client(port);
+    const room = await createRoom(a);
+    const err = once(a, 'room_error');
+    a.emit('room_create');
+    expect(await err).toEqual({ code: 'slow_down' });
+    const b = await client(port);
+    for (let i = 0; i < 2; i++) {
+      const e = once(b, 'room_error');
+      b.emit('room_join', wrongPin(room));
+      expect((await e).code).toBe('bad_pin');
+    }
+    const slow = once(b, 'room_error');
+    b.emit('room_join', room);
+    expect(await slow).toEqual({ code: 'slow_down' });
   });
 });
 

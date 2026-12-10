@@ -97,7 +97,8 @@ function caseRow(r, onOpen) {
         appealed ? el('span', { className: 'pill appealed', textContent: '⚖️ Appealed' }) : null,
         r.distinctReporters24h > 1 ? el('span', { className: 'pill', textContent: `${r.distinctReporters24h} reporters` }) : null,
         r.history?.length ? el('span', { className: 'pill repeat', textContent: `↻ ${r.history.length} earlier report${r.history.length > 1 ? 's' : ''}` }) : null,
-        r.source === 'filter' ? el('span', { className: 'pill', textContent: 'auto-filter' }) : null),
+        r.source === 'filter' ? el('span', { className: 'pill', textContent: 'auto-filter' }) : null,
+        r.privateChat ? el('span', { className: 'pill', textContent: 'private chat' }) : null),
       el('div', { className: 'case-snippet', textContent: snippet }),
       el('div', { className: 'appeal-meta muted' }, idChip('device', r.reportedDevice), el('span', { textContent: `${when(r.createdAt)} · ${r.autoAction}` }))),
     el('div', { className: 'actions' }, btn('Open case', 'btn-primary', onOpen)));
@@ -115,6 +116,7 @@ function reportView(r, actions = null) {
         reasonPill(r),
         el('span', { className: 'pill', textContent: `${r.distinctReporters24h} reporter(s) / 24h` }),
         el('span', { className: 'pill', textContent: r.source === 'filter' ? 'auto-filter' : 'user report' }),
+        r.privateChat ? el('span', { className: 'pill', textContent: 'private chat', title: 'From a private chat link, not a random match' }) : null,
         status,
         el('span', { className: 'muted', textContent: when(r.createdAt) })),
       el('div', { className: 'who-ids' },

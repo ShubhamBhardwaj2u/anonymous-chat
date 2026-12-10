@@ -100,6 +100,11 @@ trust scores for anything that is paid for.
 6. **Private chats (rooms).** `room_create` makes `room:<id>` (a 22-character random id, 128 bits) and
    puts the creator in it to wait. The link is `/#room=<id>`: the id is in the hash, so it never reaches
    server or proxy logs, and the page removes it from the address bar.
+   - **PIN:** the server also makes a 6-digit PIN, told only to the creator, and keeps only an HMAC of it
+     (`SESSION_SECRET`, bound to the room id). The joiner sends `{id, pin}`. After `ROOM_PIN_TRIES` (5) wrong
+     PINs the room is deleted, so guessing has about a 1 in 200,000 chance. Joins are also rate limited per browser.
+   - **Misuse:** a browser reported in the last 24h can't create rooms. Reports from a private chat are high
+     priority and tagged `privateChat`. Messages still pass the same filters; nothing extra is stored.
    - `room_join` runs the `ROOM_JOIN` Lua script: it checks the room still exists and is waiting, that the
      joiner is not the creator's device and not blocked by a report, then pairs both atomically into a
      normal chat (the chat hash carries `room=<id>`). Everything after that (messages, reports, drops) is
@@ -123,7 +128,7 @@ trust scores for anything that is paid for.
 | `appeal:<id>`, `appeals:open` | string, zset | 30d | ban appeals, linked to the ban and its report |
 | `rl:<bucket>:<device or ipHash>:<window>` | counter | window | rate limits, admin login lockout (`admin_fail`) |
 | `stats:<date>`, `uv:<date>` | hash, HyperLogLog | 400d | daily KPIs, unique visitors (anonymous) |
-| `room:<id>` | hash | 24h, deleted when its chat ends or is cancelled | private chat: creator device, waiting seat |
+| `room:<id>` | hash | 24h, deleted when its chat ends, is cancelled or gets too many wrong PINs | private chat: creator device, waiting seat, PIN hash, wrong PIN count |
 | `nodes` | hash | – | per-replica connection counts → "N online" |
 
 ## Scaling path

@@ -344,6 +344,36 @@ describe.skipIf(!pw)('in a real browser', () => {
     await expect.poll(() => late.locator('#messages').innerText()).toContain('has ended or expired');
   });
 
+  it('private chat: too many wrong PINs close it, and each side is told what happened', async () => {
+    await start({ ROOM_PIN_TRIES: '2' });
+    const host = await stranger();
+    const { link, pin } = await createRoom(host);
+    const wrong = pin === '000000' ? '111111' : '000000';
+    const guesser = await stranger();
+    await joinRoom(guesser, link, wrong);
+    await expect.poll(() => guesser.locator('#roomPinError').innerText()).toBe('Wrong PIN. 1 try left.');
+    await guesser.fill('#roomPin', wrong);
+    await guesser.click('#roomJoinBtn');
+    await expect.poll(() => guesser.locator('#messages').innerText()).toContain('Too many wrong PINs');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('Someone tried the wrong PIN too many times');
+    // Nothing here leads into a random chat by surprise.
+    for (const p of [host, guesser]) expect(await p.locator('#skipBtn').innerText()).toMatch(/^Home/);
+  });
+
+  it('private chat: a report there says the private chat is closed (not "matched again")', async () => {
+    await start();
+    const host = await stranger();
+    const { link, pin } = await createRoom(host);
+    const friend = await stranger();
+    await joinRoom(friend, link, pin);
+    await host.waitForSelector('#input:not([disabled])');
+    await host.click('#reportBtn');
+    await host.locator('#reportForm input[value="spam"]').check();
+    await host.click('#reportForm button[type="submit"]');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('This private chat is closed');
+    expect(await host.locator('#messages').innerText()).not.toContain('matched again');
+  });
+
   it('private chat: cancelling the wait turns the link off', async () => {
     await start();
     const host = await stranger();

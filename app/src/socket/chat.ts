@@ -492,8 +492,9 @@ export class ChatService {
     }
     if (res.kind === 'locked') {
       metrics.rooms.inc({ event: 'locked' });
-      if (res.waiting) this.io.to(res.waiting).emit('room_error', { code: 'locked' });
-      return void socket.emit('room_error', { code: 'locked' });
+      // The person waiting learns why the room closed; the guesser is told they used up their tries.
+      if (res.waiting && res.waiting !== data.sid) this.io.to(res.waiting).emit('room_error', { code: 'locked' });
+      return void socket.emit('room_error', { code: 'too_many' });
     }
     socket.emit('room_error', { code: res.kind === 'missing' || res.kind === 'invalid' ? 'retry' : res.kind });
   }

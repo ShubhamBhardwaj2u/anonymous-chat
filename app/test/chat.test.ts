@@ -799,7 +799,7 @@ describe('private rooms', () => {
     const told = once(a, 'room_error');
     const locked = once(b, 'room_error');
     b.emit('room_join', wrongPin(room));
-    expect(await locked).toEqual({ code: 'locked' });
+    expect(await locked).toEqual({ code: 'too_many' });
     expect(await told).toEqual({ code: 'locked' });
     // Even the right PIN no longer works.
     const c = await client(port);

@@ -484,8 +484,10 @@ function connect() {
     const text =
       reason === 'restart' ? 'Server is updating. Reconnecting you…'
       : reason === 'idle' ? 'Chat closed due to inactivity.'
+      : reason === 'report' && inRoomChat ? 'Reported. Thanks for keeping the community safe. This private chat is closed and our moderators will review it.'
       : reason === 'report' ? 'Reported. Thanks for keeping the community safe – you won\'t be matched again.'
       : reason === 'banned' ? 'Chat ended.'
+      : reason === 'safe' && inRoomChat ? '🛡️ Safe mode ended the chat: the other person kept sending explicit messages.'
       : reason === 'safe' ? '🛡️ Safe mode ended the chat: the stranger kept sending explicit messages. You won\'t be matched with them again.'
       : by === 'you' ? 'You left the chat.'
       : inRoomChat ? 'The other person left the private chat.'
@@ -544,6 +546,7 @@ function connect() {
     room = null;
     sessionStorage.removeItem('room');
     if (phase !== 'room') return;
+    inRoomChat = true; // a private chat attempt: the bottom button goes home, not to a random chat
     setPhase('ended');
     els.messages.replaceChildren();
     sys(ROOM_ERRORS[code] || ROOM_ERRORS.retry, {
@@ -636,7 +639,8 @@ const ROOM_ERRORS = {
   full: 'This private chat already has two people in it.',
   blocked: 'You can\'t join this private chat.',
   slow_down: 'Too many private chats for now. Please try again later.',
-  locked: 'Someone entered the wrong PIN too many times, so this private chat was closed. Create a new one.',
+  locked: 'Someone tried the wrong PIN too many times, so we closed this private chat to keep it safe. You can create a new one.',
+  too_many: 'Too many wrong PINs, so this private chat is now closed. Ask the person who invited you for a new link and PIN.',
   not_now: 'Private chats are paused on this browser for a day after a report. You can still chat with strangers.',
   retry: 'Something went wrong. Please try again.',
 };

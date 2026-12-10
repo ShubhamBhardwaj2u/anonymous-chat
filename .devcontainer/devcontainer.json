@@ -5,6 +5,7 @@
   "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
   "postCreateCommand": "sudo apt-get update -qq && sudo apt-get install -y -qq redis-server && cd app && npm ci && npm run build",
   "postStartCommand": "bash .devcontainer/start.sh",
+  "postAttachCommand": "bash .devcontainer/start.sh",
   "forwardPorts": [3000],
   "portsAttributes": { "3000": { "label": "Anonymous Chat", "onAutoForward": "openBrowser" } },
   "remoteEnv": {

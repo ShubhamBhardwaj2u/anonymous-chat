@@ -69,3 +69,6 @@ and `deploy/.env.example`.
 - The link only works while your Codespace is running.
 - When you're done, stop the Codespace at github.com/codespaces (**⋯ → Stop codespace**), or set the port back to **Private**.
 - This is for friends and small tests only, not a public launch: the Terms are still placeholders.
+- **Blank white page?**
+  - Open the app with the **globe** icon in the Ports tab. The "preview in editor" icon can't show it, because the app refuses to be shown inside another page.
+  - If the **Running Process** column for port 3000 is empty, the app isn't running. Close the Codespace tab and open it again from github.com/codespaces; the app restarts each time the editor connects.

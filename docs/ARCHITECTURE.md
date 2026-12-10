@@ -66,6 +66,9 @@ backup, and change the DNS record. Nothing in the app knows which cloud it is on
      is restored on screen.
    - **Expiry:** if the tab is not back in time, the chat ends as a normal disconnect.
    - **Desktop:** closing the page there ends the chat at once, with no wait.
+   - **Dead but "open" connections:** a phone back from the background can hold a socket that looks
+     connected but is not. A search or room request with no answer in 8s makes the page reconnect and
+     send it again, and the page sends an `alive` check (with an ack) whenever it becomes visible.
    - Nothing new is stored: the transcript already existed (60 lines, report evidence).
 
 6. **Private chats (rooms).** `room_create` makes `room:<id>` (a 22-character random id, 128 bits) and

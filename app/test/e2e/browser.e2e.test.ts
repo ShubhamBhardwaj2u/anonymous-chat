@@ -418,6 +418,34 @@ describe.skipIf(!pw)('in a real browser', () => {
     await expect.poll(() => host.locator('#messages').innerText()).toContain('hello again');
   });
 
+  it('a request lost on a dead connection is sent again (phone back from the background)', async () => {
+    await start();
+    const page = await stranger();
+    // Swallow the first room request and the first search, as a frozen phone connection would.
+    const dropped = new Set<string>();
+    type Ws = { connectToServer(): Ws; onMessage(fn: (m: string | Buffer) => void): void; send(m: string | Buffer): void };
+    await page.routeWebSocket(/socket\.io/, (ws: Ws) => {
+      const server = ws.connectToServer();
+      ws.onMessage((m) => {
+        const text = typeof m === 'string' ? m : '';
+        for (const ev of ['room_create', 'search']) {
+          if (text.includes(`"${ev}"`) && !dropped.has(ev)) { dropped.add(ev); return; }
+        }
+        server.send(m);
+      });
+      server.onMessage((m) => ws.send(m));
+    });
+    await page.reload();
+    await page.click('#roomBtn');
+    await passAgeGate(page);
+    await page.waitForSelector('.room-pin-code', { timeout: 20_000 });
+    expect(dropped.has('room_create')).toBe(true);
+    await page.click('#roomCancelBtn');
+    await page.click('#startBtn');
+    await expect.poll(() => page.locator('#statusText').innerText(), { timeout: 20_000 }).toMatch(/Looking for/);
+    expect(dropped.has('search')).toBe(true);
+  }, 60_000);
+
   it('private chat: cancelling the wait turns the link off', async () => {
     await start();
     const host = await stranger();

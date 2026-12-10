@@ -154,6 +154,7 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
     - Safe mode was ignored in private chats (it was only sent with a random search). It is now sent with the room, and also when switched mid-chat.
     - After a reload or a dropped connection, a private chat turned into a "stranger" chat (wrong header, and Skip would start a random chat).
     - After a dropped connection, opening the link again (a new tab) said "already has two people". Now the same browser gets its seat back (a resume token); anyone else is still refused.
+    - "Creating your private chat…" could hang forever (0 online) after the phone was in the background: the connection was dead but looked open, so the request was lost. Now an unanswered search or room request reconnects and is sent again after 8s, and coming back to the page checks the connection (`alive`). Applies to random chat too.
     - Private-chat wording: no "stranger" or "won't be matched again" texts, and different messages for the PIN guesser and the person waiting.
 - ✅ **Child safety in messages:** a message where the sender says they are under 18 is not delivered, ends the chat and files a high-priority `underage` report (CLAUDE.md rule; before, only notes were checked).
 - P4. **Friends** (paid to send a request; free to accept).

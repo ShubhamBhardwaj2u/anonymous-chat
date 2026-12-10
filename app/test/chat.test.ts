@@ -541,6 +541,12 @@ describe('coming back after a dropped connection', () => {
     await noEvent(b, 'ended', 2500);
   });
 
+  it('answers a liveness check (a page back from the background tests its connection)', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    expect(await new Promise((r) => a.emit('alive', r))).toEqual({ ok: true });
+  });
+
   it('a full reload (no "since") gets the whole chat back, both sides', async () => {
     const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
     const { a, b, token } = await dropAndPrepare(port);

@@ -224,6 +224,8 @@ export class ChatService {
       });
     };
 
+    // The page came back to the foreground and checks its connection is really alive.
+    on('alive', async (ack: unknown) => { if (typeof ack === 'function') (ack as Ack)({ ok: true }); });
     on('search', (payload: unknown) => this.onSearch(socket, payload));
     // Safe mode switched on or off mid-chat: it counts from the next message.
     on('safe', (on: unknown) => this.store.setSafe(sidOf(socket), on === true));

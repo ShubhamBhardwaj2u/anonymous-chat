@@ -371,6 +371,8 @@ function connect() {
   });
 
   socket.on('session', onSeat);
+  // Any answer to a search or room request proves the connection is alive.
+  socket.onAny((event) => { if (REPLIES.has(event)) clearTimeout(replyTimer); });
   socket.on('partner_away', ({ seconds } = {}) => {
     if (phase !== 'chatting') return;
     partnerAway = true;
@@ -675,10 +677,35 @@ async function startRoom(joinId = null, pin = '') {
   if (socket?.connected) emitRoom(); else connect(); // 'connect' sends it
 }
 
+/*
+ * A phone that comes back from the background often holds a dead connection that still looks open:
+ * what is sent then is lost and the screen waits forever ("Creating your private chat…" with 0 online).
+ * So a search or room request that gets no answer in time reconnects, and the 'connect' handler sends
+ * it again. Coming back to the page also checks the connection is really alive.
+ */
+const REPLIES = new Set(['searching', 'matched', 'idle', 'search_rejected', 'banned', 'room', 'room_error']);
+const REPLY_TIMEOUT_MS = 8000;
+let replyTimer = null;
+function expectReply() {
+  clearTimeout(replyTimer);
+  replyTimer = setTimeout(() => {
+    if (socket && (phase === 'room' || phase === 'searching')) reconnectNow();
+  }, REPLY_TIMEOUT_MS);
+}
+function reconnectNow() {
+  socket.disconnect();
+  socket.connect();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !socket?.connected) return;
+  socket.timeout(4000).emit('alive', (err) => { if (err && socket.connected) reconnectNow(); });
+});
+
 function emitRoom() {
   // Safe mode goes along: private chats skip 'search', which is where it is normally sent.
   if (room?.id) socket.emit('room_join', { id: room.id, pin: room.pin, safe: safeOn() });
   else socket.emit('room_create', { safe: safeOn() });
+  expectReply();
 }
 
 function cancelRoom() {
@@ -820,6 +847,7 @@ function search() {
     });
   }
   socket.emit('search', { interests, note, profile: { ...profile, safe: safeOn() }, account: account?.token });
+  expectReply();
 }
 
 function goHome() {

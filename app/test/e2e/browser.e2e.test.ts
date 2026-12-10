@@ -195,6 +195,53 @@ describe.skipIf(!pw)('in a real browser', () => {
     expect(r.last).toBeLessThanOrEqual(r.list + 1); // the newest message is still visible
   });
 
+  it('a dropped connection keeps the chat: the stranger waits, missed messages arrive', async () => {
+    const server = await start({ RECONNECT_GRACE_SECONDS: '20' });
+    const { a, b } = await pairUp();
+    await say(a, 'before');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('before');
+    // Cut a's connection at the network level (like a phone freezing the tab). The browser reconnects by itself.
+    const dev = JSON.parse(await a.evaluate(() => localStorage.getItem('device'))).split('.')[0];
+    for (const sock of server.io.sockets.sockets.values()) if ((sock.data as { dev?: string }).dev === dev) sock.conn.close();
+    await expect.poll(() => b.locator('#messages').innerText()).toContain("Stranger's connection dropped");
+    await say(b, 'sent while you were away');
+    await expect.poll(() => a.locator('#messages').innerText(), { timeout: 10000 }).toContain('sent while you were away');
+    await expect.poll(() => a.locator('#messages').innerText()).toContain('Reconnected.');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('Stranger is back.');
+    expect(await a.locator('#messages').innerText()).not.toContain('Chat ended');
+    // Same chat, still working both ways, and nothing shown twice.
+    await say(a, 'after');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('after');
+    expect(await a.locator('.msg.them', { hasText: 'sent while you were away' }).count()).toBe(1);
+  });
+
+  it('a phone reloading the tab mid-chat gets the chat back', async () => {
+    await start({ RECONNECT_GRACE_SECONDS: '20' });
+    const phone = { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true };
+    const { a, b } = await pairUp(phone);
+    // On a phone, Enter makes a new line: the send button sends.
+    const tapSend = async (text: string) => { await a.fill('#input', text); await a.tap('#sendBtn'); };
+    await tapSend('from the phone');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('from the phone');
+    await say(b, 'from the stranger');
+    await expect.poll(() => a.locator('#messages').innerText()).toContain('from the stranger');
+    await a.reload();
+    await expect.poll(() => a.locator('#messages').innerText(), { timeout: 10000 }).toContain('Chat restored.');
+    const shown = await a.locator('#messages').innerText();
+    expect(shown).toContain('from the phone');
+    expect(shown).toContain('from the stranger');
+    expect(await a.locator('#chat').isVisible()).toBe(true);
+    await tapSend('still here');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('still here');
+  });
+
+  it('on a computer, closing the tab ends the chat at once', async () => {
+    await start({ RECONNECT_GRACE_SECONDS: '20' });
+    const { a, b } = await pairUp();
+    await a.close({ runBeforeUnload: true });
+    await expect.poll(() => b.locator('#messages').innerText(), { timeout: 5000 }).toContain('Stranger has disconnected.');
+  });
+
   it('shows feedback errors inside the dialog instead of behind it', async () => {
     await start({ FEEDBACK_PER_DAY_PER_IP: '1' });
     const p = await stranger();

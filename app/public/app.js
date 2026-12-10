@@ -55,6 +55,19 @@ let unread = 0;
 let reportTarget = 'current';
 let canReportPrevious = false;
 let resumeOnReconnect = false;
+/*
+ * Coming back to a chat after the connection dropped (phones freeze background tabs).
+ * The server gives this tab a signed "seat" token. While chatting it is kept in sessionStorage
+ * (this tab only), so the chat also survives the phone reloading the tab.
+ */
+let seatToken = null;
+/** The connection dropped mid-chat and we are trying to get the same chat back. */
+let reconnecting = false;
+/** The page was reloaded mid-chat and is asking for that chat back. */
+let restoring = false;
+/** Newest message time we already show, and the stranger's messages shown (no duplicates on replay). */
+let lastSeenTs = 0;
+let seenTheirs = new Set();
 /** Set when the user confirms a skip: the next 'ended' starts a new search. */
 let autoNext = false;
 /** After a skip, offer "report the stranger you just skipped" on the next screen. */
@@ -177,6 +190,8 @@ function show(view) {
 function setPhase(p) {
   phase = p;
   const chatting = p === 'chatting';
+  if (chatting && seatToken) sessionStorage.setItem('seat', seatToken);
+  else if (!chatting) { sessionStorage.removeItem('seat'); reconnecting = false; els.input.placeholder = 'Type a message…'; }
   els.input.disabled = !chatting;
   els.send.disabled = !chatting || !els.input.value.trim();
   els.report.classList.toggle('hidden', !chatting);
@@ -321,7 +336,31 @@ function ensurePass() {
 // -------------------------------------------------------------------- socket
 function connect() {
   if (socket) { if (!socket.connected) socket.connect(); return; }
-  socket = io({ transports: ['websocket'], autoConnect: false, auth: (cb) => cb({ pass: pass?.token }) });
+  socket = io({
+    transports: ['websocket'],
+    autoConnect: false,
+    auth: (cb) => cb({
+      pass: pass?.token,
+      // Only when getting a chat back: a fresh visit never claims a seat (a duplicated tab would steal it).
+      ...((reconnecting || restoring) && seatToken ? { resume: seatToken, since: restoring ? 0 : lastSeenTs } : {}),
+    }),
+  });
+
+  socket.on('session', onSeat);
+  socket.on('partner_away', ({ seconds } = {}) => {
+    if (phase !== 'chatting') return;
+    hideTyping();
+    sys(`Stranger's connection dropped. Waiting up to ${Number(seconds) || 60}s for them to come back…`, { small: true });
+  });
+  socket.on('partner_back', () => { if (phase === 'chatting') sys('Stranger is back.', { small: true }); });
+  // This chat was picked up by a newer copy of this tab (e.g. a duplicated tab): stop here.
+  socket.on('replaced', () => {
+    seatToken = null;
+    if (phase === 'chatting') {
+      setPhase('ended');
+      sys('This chat continued in another tab.', { actions: [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }] });
+    }
+  });
 
   socket.on('connect', () => {
     if (resumeOnReconnect || phase === 'searching') { resumeOnReconnect = false; search(); }
@@ -342,7 +381,12 @@ function connect() {
   });
 
   socket.on('disconnect', (reason) => {
-    if (phase === 'chatting' || phase === 'searching') {
+    if (phase === 'chatting' && seatToken && reason !== 'io server disconnect') {
+      // Keep the chat on screen: the server holds it for a while and we ask for it back.
+      reconnecting = true;
+      setReconnecting(true);
+      sys('Connection lost. Reconnecting…', { small: true });
+    } else if (phase === 'chatting' || phase === 'searching') {
       resumeOnReconnect = phase === 'searching';
       sys('Connection lost. Reconnecting…');
       setPhase('ended');
@@ -354,8 +398,10 @@ function connect() {
 
   socket.on('searching', () => setPhase('searching'));
 
-  socket.on('matched', ({ interests: common = [], note: theirNote = '', gender = '', country = '' }) => {
+  socket.on('matched', ({ interests: common = [], note: theirNote = '', gender = '', country = '', at = Date.now() }) => {
     els.messages.replaceChildren();
+    lastSeenTs = at;
+    seenTheirs = new Set();
     canReportPrevious = false;
     autoNext = false;
     setPhase('chatting');
@@ -370,6 +416,9 @@ function connect() {
 
   socket.on('message', ({ text, ts }) => {
     hideTyping();
+    if (seenTheirs.has(ts)) return; // already shown by a replay
+    seenTheirs.add(ts);
+    lastSeenTs = Math.max(lastSeenTs, ts);
     addMessage(text, 'them', ts);
     if (document.hidden) { setUnread(unread + 1); beep(); }
   });
@@ -430,6 +479,56 @@ function connect() {
 
   socket.connect();
 }
+
+/** While reconnecting, the chat stays on screen but nothing can be sent. */
+function setReconnecting(on) {
+  els.input.disabled = on || phase !== 'chatting';
+  els.send.disabled = on || phase !== 'chatting' || !els.input.value.trim();
+  els.input.placeholder = on ? 'Reconnecting…' : 'Type a message…';
+  els.status.textContent = on ? 'Reconnecting…' : phase === 'chatting' ? 'Connected to a stranger' : els.status.textContent;
+}
+
+/** The server tells this tab which seat it holds, and (when we asked) where our chat stands. */
+function onSeat({ token, resumed, chat } = {}) {
+  const asked = reconnecting || restoring;
+  const wasRestoring = restoring;
+  seatToken = token || null;
+  reconnecting = false;
+  restoring = false;
+  if (!asked) return;
+  if (resumed && chat) {
+    if (wasRestoring) {
+      // The page was reloaded: rebuild the chat from what the server kept.
+      show('chat');
+      els.messages.replaceChildren(introCard({ gender: chat.gender, country: chat.country, note: chat.note, common: [] }));
+      seenTheirs = new Set();
+    }
+    setPhase('chatting');
+    setReconnecting(false);
+    for (const l of chat.lines || []) {
+      if (l.mine) { if (wasRestoring) addMessage(l.text, 'me', l.ts); }
+      else if (!seenTheirs.has(l.ts)) { seenTheirs.add(l.ts); addMessage(l.text, 'them', l.ts); }
+      lastSeenTs = Math.max(lastSeenTs, l.ts);
+    }
+    sys(wasRestoring ? 'Chat restored.' : 'Reconnected.', { small: true });
+    scrollDown(true);
+    return;
+  }
+  // Too late, or the stranger left meanwhile.
+  if (wasRestoring) show('chat');
+  setPhase('ended');
+  sys(wasRestoring ? 'Your last chat has ended.' : 'The chat ended while you were offline.', {
+    strong: true,
+    actions: [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }],
+  });
+}
+
+// On a computer, closing or leaving the page is a real goodbye: end the chat now rather than making
+// the stranger wait out the grace period. Not on phones: mobile browsers can fire this when the user
+// only switches tabs or apps, which is exactly when the chat should survive.
+addEventListener('pagehide', (e) => {
+  if (!touch && !e.persisted && phase === 'chatting' && socket?.connected) socket.emit('leave');
+});
 
 // ------------------------------------------------------------------- actions
 async function startChat() {
@@ -492,7 +591,7 @@ function sendMessage() {
   els.send.disabled = true;
   stopTyping();
   socket.timeout(8000).emit('message', text, (err, res) => {
-    if (!err && res?.ok) { bubble.classList.remove('pending'); return; }
+    if (!err && res?.ok) { bubble.classList.remove('pending'); lastSeenTs = Math.max(lastSeenTs, res.ts || 0); return; }
     bubble.classList.remove('pending');
     bubble.classList.add('failed');
     const r = document.createElement('span');
@@ -651,6 +750,16 @@ els.theme.addEventListener('click', () => {
   initAccount();
   // Test builds (dev sign-in on) say so, for people a test link is shared with.
   $('testBadge').classList.toggle('hidden', !config.devLogin);
+  // The phone reloaded this tab mid-chat: ask for that chat back.
+  const seat = sessionStorage.getItem('seat');
+  if (seat && passValid()) {
+    seatToken = seat;
+    restoring = true;
+    show('chat');
+    els.messages.replaceChildren();
+    els.status.textContent = 'Reconnecting…';
+    sys('Getting your chat back…', { small: true });
+  }
   // Connect early (when we already hold a pass) so the online counter is live on the home page.
   if (passValid()) connect();
   else {

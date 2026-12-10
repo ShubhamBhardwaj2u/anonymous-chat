@@ -119,7 +119,9 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
     - The chat fits the area above the keyboard, and the header and newest message stay visible.
     - No "Esc" hints on phones.
     - Covered by an e2e test.
-- P2d. **Survive short drops** (found testing on an iPhone).
+- P2d. ✅ **Survive short drops** (found testing on an iPhone). Built as planned (see ARCHITECTURE "Dropped connections").
+  - Also restores the chat when the phone reloads the tab, and closing the page on a computer still ends the chat at once.
+  - Metric: `chat_connection_drops_total{outcome="back"|"expired"}`.
   - Problem: phones freeze background tabs and apps, so the connection drops. Today the chat ends at once, so switching to WhatsApp for 30s loses the stranger.
   - Plan: keep the chat for about 60s after a drop. The partner sees "Stranger's connection dropped, waiting…".
   - The same browser rejoins with a short-lived, signed resume token, and queued messages are delivered on return (still never stored after the chat).

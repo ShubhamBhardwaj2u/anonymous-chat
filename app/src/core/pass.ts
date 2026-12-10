@@ -70,6 +70,26 @@ export function readDevice(token: unknown, secret: string): string | null {
   return dev && isDeviceId(dev) ? dev : null;
 }
 
+/**
+ * A "resume token" lets the same browser tab take its chat seat back after its connection
+ * dropped (phones freeze background tabs). It names the seat and the device it belongs to;
+ * the server only honours it for that device and while that chat is still going.
+ */
+const SEAT_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export function signResume(sid: string, dev: string, secret: string): string {
+  const body = `${sid}~${dev}`;
+  return `${body}.${sign('resume', body, secret).toString('base64url')}`;
+}
+
+export function readResume(token: unknown, secret: string): { sid: string; dev: string } | null {
+  const body = verify('resume', token, secret, 256);
+  if (!body) return null;
+  const [sid, dev, extra] = body.split('~');
+  if (extra !== undefined || !sid || !SEAT_RE.test(sid) || !isDeviceId(dev)) return null;
+  return { sid, dev };
+}
+
 export function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
   const bb = Buffer.from(b);

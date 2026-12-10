@@ -29,6 +29,10 @@ export interface Session {
   partner?: string;
   chat?: string;
   since?: number;
+  /** The connection currently holding this seat (socket id). */
+  conn: string;
+  /** When its connection dropped, while it may still come back (0 = here). */
+  away: number;
 }
 
 export type SearchResult =
@@ -130,9 +134,19 @@ export class Store {
 
   // ---------------------------------------------------------------- sessions
 
-  async createSession(sid: string, ip: string, dev: string): Promise<void> {
+  async createSession(sid: string, ip: string, dev: string, conn = sid): Promise<void> {
     const key = this.k('sess', sid);
-    await this.redis.multi().hset(key, { state: 'IDLE', ip, dev, tags: '' }).expire(key, SESSION_TTL).exec();
+    await this.redis.multi().hset(key, { state: 'IDLE', ip, dev, tags: '', conn }).hdel(key, 'away').expire(key, SESSION_TTL).exec();
+  }
+
+  /** A new connection of the same tab takes the seat back (clears "away"). */
+  async takeSeat(sid: string, conn: string): Promise<void> {
+    const key = this.k('sess', sid);
+    await this.redis.multi().hset(key, 'conn', conn).hdel(key, 'away').expire(key, SESSION_TTL).exec();
+  }
+
+  async markAway(sid: string): Promise<void> {
+    await this.redis.hset(this.k('sess', sid), 'away', Date.now());
   }
 
   async touchSession(sid: string): Promise<void> {
@@ -150,6 +164,8 @@ export class Store {
       partner: h.partner || undefined,
       chat: h.chat || undefined,
       since: h.since ? Number(h.since) : undefined,
+      conn: h.conn || sid,
+      away: Number(h.away || 0),
     };
   }
 
@@ -228,13 +244,13 @@ export class Store {
 
   // -------------------------------------------------------------- transcripts
 
-  async appendTranscript(chatId: string, from: string, text: string, ttlSeconds: number): Promise<void> {
+  async appendTranscript(chatId: string, from: string, text: string, ttlSeconds: number, ts = Date.now()): Promise<void> {
     const key = this.k('tx', chatId);
     await this.redis
       .multi()
       // chat-level activity, so someone who is only reading is not treated as idle
-      .hset(this.k('chat', chatId), 'last', Date.now())
-      .rpush(key, JSON.stringify({ from, text, ts: Date.now() }))
+      .hset(this.k('chat', chatId), 'last', ts)
+      .rpush(key, JSON.stringify({ from, text, ts }))
       .ltrim(key, -TRANSCRIPT_MAX, -1)
       .expire(key, ttlSeconds)
       .exec();

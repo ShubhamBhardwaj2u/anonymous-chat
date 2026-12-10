@@ -51,6 +51,22 @@ backup, and change the DNS record. Nothing in the app knows which cloud it is on
    adapter delivers it even if the partner is connected to a different replica.
 4. **End.** Skip, disconnect, idle timeout, report or ban runs the `LEAVE` script, which atomically
    unpairs both sides.
+5. **Dropped connections (phones).** Phones freeze background tabs, which drops the WebSocket.
+   - **Seats:** a tab's records are keyed by its *seat* id, which is the socket id of the tab's first
+     connection. Its messages go to a room of that name.
+   - **The token:** on connect the server sends a signed seat token (`session` event). The browser keeps
+     it in sessionStorage, in this tab only, while chatting.
+   - **Grace period:** when a chatting connection drops, the chat is kept for
+     `RECONNECT_GRACE_SECONDS` (default 60). The seat is marked `away` and the partner is told
+     (`partner_away`).
+   - **Coming back:** a reconnect from the same device presenting the token takes the seat back. Any
+     older connection still holding it is told `replaced` and closed. The tab gets the messages it
+     missed from the chat's rolling transcript (`tx:<id>`), and the partner gets `partner_back`.
+   - **Page reloads:** if the phone reloaded the tab, the whole transcript is replayed, so the chat
+     is restored on screen.
+   - **Expiry:** if the tab is not back in time, the chat ends as a normal disconnect.
+   - **Desktop:** closing the page there ends the chat at once, with no wait.
+   - Nothing new is stored: the transcript already existed (60 lines, report evidence).
 
 ## Identity: device first, IP second
 
@@ -85,10 +101,10 @@ trust scores for anything that is paid for.
 
 | Key | Type | TTL | Purpose |
 |---|---|---|---|
-| `sess:<socketId>` | hash | 6h, renewed while the socket is active | state, ipHash, device, tags, partner, chat id |
+| `sess:<seatId>` | hash | 6h, renewed while the socket is active | state, ipHash, device, tags, partner, chat id, `conn` (socket now holding the seat), `away` (when it dropped) |
 | `q:all`, `q:t:<tag>` | zset | – | waiting queues (score = enqueue time) |
 | `chat:<id>`, `tx:<id>` | hash, list | 5 min after end | pair metadata (sockets, IP hashes, devices, last message time), rolling transcript (60 msgs) |
-| `lastchat:<socketId>` | string | 5 min | lets a user report a chat that just ended |
+| `lastchat:<seatId>` | string | 5 min | lets a user report a chat that just ended |
 | `blk:<devA>\|<devB>` | string | 24h | never re-match a reporter with the reported device |
 | `ban:d:<device>`, `ban:i:<ipHash>` | string (JSON) | ban length (IP: max 1 h) | cooldowns and bans |
 | `reported:<device>` | zset | 24h | distinct reporting devices (escalation) |
@@ -116,6 +132,9 @@ so each step is an infrastructure change, not a rewrite.
   high availability, move to a managed Redis with a replica when revenue allows.
 - **Deploys cause a ~5 s blip.** `docker compose up -d` recreates replicas together; clients reconnect
   automatically and resume searching. Zero-downtime rolling deploys come with Kubernetes (Phase 3).
+- **A seat's grace timer lives in the instance that saw the drop.** If that instance dies during the grace
+  period, the waiting partner is released by the idle timeout instead. On a deploy, away seats are ended
+  cleanly first.
 - **If a whole VM dies mid-chat,** partners on *other* VMs find out only when they send a message
   or hit the idle timeout. This only matters once there are multiple VMs.
 

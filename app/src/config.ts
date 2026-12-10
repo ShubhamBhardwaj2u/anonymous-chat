@@ -61,6 +61,11 @@ const schema = z.object({
   SEARCH_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(300),
   /** Seconds of total silence in a chat before it is closed. */
   CHAT_IDLE_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(600),
+  /**
+   * Seconds a chat is kept after one side's connection drops (phones freeze background tabs),
+   * so the same tab can come back to it. 0 = end the chat at once.
+   */
+  RECONNECT_GRACE_SECONDS: z.coerce.number().int().min(0).max(600).default(60),
 
   MAX_MESSAGE_LENGTH: z.coerce.number().int().positive().default(1000),
   /** Burst of messages allowed per socket within MESSAGE_RATE_WINDOW_MS. */

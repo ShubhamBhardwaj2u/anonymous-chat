@@ -6,7 +6,7 @@ import { ContentFilter, normaliseTags } from '../core/filter.js';
 import { clientIp, hashIp } from '../core/ip.js';
 import { metrics } from '../core/metrics.js';
 import { checkNote } from '../core/note.js';
-import { readAccount, readPass } from '../core/pass.js';
+import { readAccount, readPass, readResume, signResume } from '../core/pass.js';
 import { parseProfile } from '../core/profile.js';
 import { isExplicit } from '../core/safe.js';
 import {
@@ -24,6 +24,16 @@ import {
 type EndReason = 'skip' | 'disconnect' | 'idle' | 'report' | 'banned' | 'filter' | 'restart' | 'safe';
 
 interface SocketData {
+  /**
+   * This tab's chat seat: what the session, queue and chat records are keyed by, and the room its
+   * messages go to. It is the socket id of the tab's first connection and stays the same when the
+   * tab reconnects with its resume token, so a chat survives a dropped connection.
+   */
+  sid: string;
+  /** Set when this connection took back a seat that was in a chat. */
+  resumed?: boolean;
+  /** The newest message time the client already has (for replaying what it missed). */
+  resumeSince?: number;
   ip: string;
   dev: string;
   tags: string[];
@@ -55,6 +65,8 @@ const TOUCH_EVERY_MS = 60_000;
 /** Explicit messages a safe-mode user is spared before the chat is ended for them. */
 const SAFE_STRIKES_TO_END = 3;
 
+const sidOf = (s: { id: string; data: unknown }): string => (s.data as Partial<SocketData> | undefined)?.sid ?? s.id;
+
 type ChatRecord = NonNullable<Awaited<ReturnType<Store['getChat']>>>;
 /** One side's intro (note, gender, country) as stored with the chat. */
 function introOf(c: ChatRecord, sideA: boolean): Intro {
@@ -69,6 +81,10 @@ export class ChatService {
   private heartbeatTimer?: NodeJS.Timeout;
   private online = 0;
   private draining = false;
+  /** Seats whose connection is on this instance (seat id -> socket). */
+  private readonly seats = new Map<string, Socket>();
+  /** Seats that dropped mid-chat and may come back: their chat ends when the timer fires. */
+  private readonly away = new Map<string, { conn: string; timer: NodeJS.Timeout }>();
 
   constructor(
     private readonly io: Server,
@@ -118,7 +134,23 @@ export class ChatService {
         await this.store.decrConnections('i', ip);
         return fail('too_many_connections');
       }
+      // Coming back to a chat after a dropped connection? Only for this device, and only while
+      // that chat is still going: anything else gets a fresh seat.
+      let sid = socket.id;
+      let resumed = false;
+      const resume = readResume(socket.handshake.auth?.resume, this.cfg.SESSION_SECRET);
+      if (resume && resume.dev === pass.dev && this.cfg.RECONNECT_GRACE_SECONDS > 0) {
+        const sess = await this.store.getSession(resume.sid);
+        if (sess?.dev === pass.dev && sess.state === 'CONNECTED') {
+          sid = resume.sid;
+          resumed = true;
+        }
+      }
+      const since = Number(socket.handshake.auth?.since);
       (socket.data as Partial<SocketData>) = {
+        sid,
+        resumed,
+        resumeSince: Number.isFinite(since) && since > 0 ? since : 0,
         ip,
         dev: pass.dev,
         tags: [],
@@ -147,9 +179,16 @@ export class ChatService {
     const data = socket.data as SocketData;
     metrics.connections.inc();
     this.online++;
+    const sid = data.sid;
+    this.seats.set(sid, socket);
     data.ready = (async () => {
-      await socket.join([`dev:${data.dev}`, `ip:${data.ip}`]);
-      await this.store.createSession(socket.id, data.ip, data.dev);
+      if (data.resumed) await this.takeSeatBack(socket);
+      await socket.join([sid, `dev:${data.dev}`, `ip:${data.ip}`]);
+      if (data.resumed) await this.restoreChat(socket);
+      else {
+        await this.store.createSession(sid, data.ip, data.dev);
+        socket.emit('session', { token: signResume(sid, data.dev, this.cfg.SESSION_SECRET), resumed: false });
+      }
       void this.store.visitor(data.dev);
       this.heartbeatSoon();
     })();
@@ -166,7 +205,7 @@ export class ChatService {
           .then(() => {
             if (Date.now() - data.lastTouch > TOUCH_EVERY_MS) {
               data.lastTouch = Date.now();
-              void this.store.touchSession(socket.id);
+              void this.store.touchSession(sidOf(socket));
             }
             return fn(...args);
           })
@@ -180,7 +219,7 @@ export class ChatService {
 
     on('search', (payload: unknown) => this.onSearch(socket, payload));
     on('cancel', () => this.onCancel(socket));
-    on('leave', () => this.endChat(socket.id, 'skip'));
+    on('leave', () => this.endChat(sidOf(socket), 'skip'));
     on('message', (text: unknown, ack: unknown) => this.onMessage(socket, text, typeof ack === 'function' ? (ack as Ack) : noAck));
     on('typing', (isTyping: unknown) => this.onTyping(socket, isTyping === true));
     on('report', (payload: unknown, ack: unknown) =>
@@ -192,14 +231,84 @@ export class ChatService {
       this.online--;
       this.heartbeatSoon();
       clearTimeout(data.fallbackTimer);
+      if (this.seats.get(sid) === socket) this.seats.delete(sid);
       void (async () => {
         await data.ready.catch(() => {}); // never clean up before the session exists
-        await this.endChat(socket.id, 'disconnect');
-        await this.store.deleteSession(socket.id);
         await this.store.decrConnections('d', data.dev);
         await this.store.decrConnections('i', data.ip);
+        const sess = await this.store.getSession(sid);
+        if (sess && sess.conn !== socket.id) return; // the same tab is already back on a newer connection
+        // Mid-chat: phones drop the connection when a tab or app goes to the background. Keep the chat
+        // for a while so the same tab can come back; the partner is told and their messages wait.
+        const grace = this.cfg.RECONNECT_GRACE_SECONDS * 1000;
+        if (sess?.state === 'CONNECTED' && sess.partner && grace > 0 && !this.draining) {
+          await this.store.markAway(sid);
+          this.io.to(sess.partner).emit('partner_away', { seconds: this.cfg.RECONNECT_GRACE_SECONDS });
+          const timer = setTimeout(() => void this.expireAway(sid, socket.id).catch((err) => this.log.error({ err }, 'away expiry failed')), grace);
+          timer.unref();
+          this.away.set(sid, { conn: socket.id, timer });
+          return;
+        }
+        await this.endChat(sid, 'disconnect');
+        await this.store.deleteSession(sid);
       })().catch((err) => this.log.error({ err }, 'disconnect cleanup failed'));
     });
+  }
+
+  // ---------------------------------------------------------------- resume
+
+  /**
+   * The same tab came back on a new connection. An older connection may still look alive here
+   * (a frozen phone tab is only noticed after the ping timeout): it hands the seat over and is closed.
+   * The old connection's id can be the seat id itself, and the new socket joins that room, so the
+   * new socket is always excluded (the Redis adapter may apply this after the join).
+   */
+  private async takeSeatBack(socket: Socket): Promise<void> {
+    const sid = (socket.data as SocketData).sid;
+    const pending = this.away.get(sid);
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.away.delete(sid);
+    }
+    const before = await this.store.getSession(sid);
+    await this.store.takeSeat(sid, socket.id);
+    if (before && before.conn !== socket.id) {
+      this.io.to(before.conn).except(socket.id).emit('replaced');
+      this.io.in(before.conn).except(socket.id).disconnectSockets(true);
+    }
+  }
+
+  /** Tell the returning tab where its chat stands, and give it the messages it missed. */
+  private async restoreChat(socket: Socket): Promise<void> {
+    const data = socket.data as SocketData;
+    const sid = data.sid;
+    const token = signResume(sid, data.dev, this.cfg.SESSION_SECRET);
+    const sess = await this.store.getSession(sid);
+    const chat = sess?.state === 'CONNECTED' && sess.chat ? await this.store.getChat(sess.chat) : null;
+    if (!sess || !chat || !sess.partner || !sess.chat) {
+      // The chat ended while this tab was away (the stranger left).
+      if (!sess) await this.store.createSession(sid, data.ip, data.dev, socket.id);
+      socket.emit('session', { token, resumed: false });
+      return;
+    }
+    const lines = (await this.store.getTranscript(sess.chat))
+      .filter((l) => l.ts > (data.resumeSince ?? 0))
+      .map((l) => ({ mine: l.from === sid, text: l.text, ts: l.ts }));
+    // introOf(chat, true) is side A's intro: the stranger is side A when this tab is side B.
+    socket.emit('session', { token, resumed: true, chat: { ...introOf(chat, chat.b === sid), lines } });
+    this.io.to(sess.partner).emit('partner_back');
+    metrics.drops.inc({ outcome: 'back' });
+    this.log.debug('chat resumed after a dropped connection');
+  }
+
+  /** The grace period ran out and the tab did not come back: end the chat as a disconnect. */
+  private async expireAway(sid: string, conn: string): Promise<void> {
+    if (this.away.get(sid)?.conn === conn) this.away.delete(sid);
+    const sess = await this.store.getSession(sid);
+    if (!sess || sess.conn !== conn) return; // it came back (possibly on another instance)
+    if (sess.state === 'CONNECTED') metrics.drops.inc({ outcome: 'expired' });
+    await this.endChat(sid, 'disconnect');
+    await this.store.deleteSession(sid);
   }
 
   // ---------------------------------------------------------------- search
@@ -213,7 +322,7 @@ export class ChatService {
   private async onSearch(socket: Socket, payload: unknown): Promise<void> {
     const data = socket.data as SocketData;
     const ban = await this.store.activeBan(data.dev, data.ip);
-    if (ban) return this.notifyBanned(socket.id, ban);
+    if (ban) return this.notifyBanned(sidOf(socket), ban);
     const note = checkNote((payload as { note?: unknown } | undefined)?.note, this.filter);
     if (!note.ok) {
       metrics.rejected.inc({ reason: `note_${note.code}` });
@@ -246,17 +355,17 @@ export class ChatService {
         return void socket.emit('search_rejected', { code: 'plus', message: 'Meeting women first is a Plus feature.' });
       }
     }
-    const saveIntro = () => Promise.all([this.store.setNote(socket.id, note.note), this.store.setProfile(socket.id, profile)]);
+    const saveIntro = () => Promise.all([this.store.setNote(sidOf(socket), note.note), this.store.setProfile(sidOf(socket), profile)]);
     await saveIntro();
-    let res = await this.store.search(socket.id, opts);
+    let res = await this.store.search(sidOf(socket), opts);
     if (res.kind === 'missing') {
       // The Redis session expired (or Redis was restored): rebuild it and retry once.
-      await this.store.createSession(socket.id, data.ip, data.dev);
+      await this.store.createSession(sidOf(socket), data.ip, data.dev);
       await saveIntro();
-      res = await this.store.search(socket.id, opts);
+      res = await this.store.search(sidOf(socket), opts);
     }
     if (res.kind === 'invalid' || res.kind === 'missing') {
-      const sess = await this.store.getSession(socket.id);
+      const sess = await this.store.getSession(sidOf(socket));
       if (sess?.state === 'SEARCHING') socket.emit('searching', { interests: tags }); // double click: still searching
       else if (sess?.state !== 'CONNECTED') this.rejectSearch(socket, 'retry', 'Could not start a search. Please try again.');
       return;
@@ -265,7 +374,7 @@ export class ChatService {
     void this.store.stat(`searches_${profile.gender || 'u'}`);
     socket.emit('searching', { interests: tags });
 
-    if (res.kind === 'matched') return this.onMatched(socket.id, res.partner, res.common);
+    if (res.kind === 'matched') return this.onMatched(sidOf(socket), res.partner, res.common);
 
     // Search again later: interests fall back to anyone, and a gender preference relaxes after its strict window
     // (a waiting user is only looked at when someone else searches, so the retry is what relaxes it).
@@ -273,8 +382,8 @@ export class ChatService {
     const retryIn = (ms: number, notice: boolean) => {
       data.fallbackTimer = setTimeout(() => {
         void (async () => {
-          const retry = await this.store.search(socket.id, { ...opts, mode: 'retry', allowRandom: true });
-          if (retry.kind === 'matched') return this.onMatched(socket.id, retry.partner, retry.common);
+          const retry = await this.store.search(sidOf(socket), { ...opts, mode: 'retry', allowRandom: true });
+          if (retry.kind === 'matched') return this.onMatched(sidOf(socket), retry.partner, retry.common);
           if (retry.kind !== 'queued') return;
           if (notice) socket.emit('notice', { code: 'fallback', message: 'No one with your interests right now. Looking for anyone…' });
           if (relaxAt > Date.now()) retryIn(relaxAt - Date.now(), false);
@@ -286,7 +395,7 @@ export class ChatService {
   }
 
   private async onMatched(sid: string, partner: string, common: string[]): Promise<void> {
-    const local = this.io.sockets.sockets.get(sid);
+    const local = this.seats.get(sid);
     if (local) {
       const d = local.data as SocketData;
       clearTimeout(d.fallbackTimer);
@@ -307,14 +416,14 @@ export class ChatService {
   private async onCancel(socket: Socket): Promise<void> {
     const data = socket.data as SocketData;
     clearTimeout(data.fallbackTimer);
-    const res = await this.store.leave(socket.id, this.cfg.TRANSCRIPT_TTL_SECONDS);
-    if (res.kind === 'ended') return this.announceEnd(socket.id, res, 'skip');
+    const res = await this.store.leave(sidOf(socket), this.cfg.TRANSCRIPT_TTL_SECONDS);
+    if (res.kind === 'ended') return this.announceEnd(sidOf(socket), res, 'skip');
     socket.emit('idle');
   }
 
   /** End whatever `sid` is doing and tell both sides why. */
   async endChat(sid: string, reason: EndReason): Promise<void> {
-    const local = this.io.sockets.sockets.get(sid);
+    const local = this.seats.get(sid);
     if (local) clearTimeout((local.data as SocketData).fallbackTimer);
     const res = await this.store.leave(sid, this.cfg.TRANSCRIPT_TTL_SECONDS);
     if (res.kind === 'ended') this.announceEnd(sid, res, reason);
@@ -345,7 +454,7 @@ export class ChatService {
       metrics.rejected.inc({ reason: 'message_rate' });
       return ack({ ok: false, error: 'rate_limited' });
     }
-    const sess = await this.store.getSession(socket.id);
+    const sess = await this.store.getSession(sidOf(socket));
     if (!sess || sess.state !== 'CONNECTED' || !sess.partner || !sess.chat) {
       return ack({ ok: false, error: 'not_connected' });
     }
@@ -376,7 +485,7 @@ export class ChatService {
       return ack({ ok: false, error: 'safe_mode' });
     }
     const ts = Date.now();
-    await this.store.appendTranscript(sess.chat, socket.id, verdict.text, this.cfg.CHAT_IDLE_TIMEOUT_SECONDS * 2);
+    await this.store.appendTranscript(sess.chat, sidOf(socket), verdict.text, this.cfg.CHAT_IDLE_TIMEOUT_SECONDS * 2, ts);
     this.io.to(sess.partner).emit('message', { text: verdict.text, ts });
     metrics.messages.inc();
     void this.store.stat('messages');
@@ -388,7 +497,7 @@ export class ChatService {
     const now = Date.now();
     if (isTyping && now - data.lastTyping < 800) return;
     data.lastTyping = now;
-    const sess = await this.store.getSession(socket.id);
+    const sess = await this.store.getSession(sidOf(socket));
     if (sess?.state === 'CONNECTED' && sess.partner) this.io.to(sess.partner).emit('typing', isTyping);
   }
 
@@ -406,25 +515,25 @@ export class ChatService {
       metrics.rejected.inc({ reason: 'report_rate' });
       return ack({ ok: false, error: 'rate_limited' });
     }
-    const sess = await this.store.getSession(socket.id);
+    const sess = await this.store.getSession(sidOf(socket));
     // 'previous' = the chat that just ended (reporting after the stranger left / after skipping).
     const current = p.target !== 'previous' && sess?.state === 'CONNECTED' && sess.chat ? sess.chat : null;
-    const chatId = current ?? (await this.store.lastChat(socket.id));
+    const chatId = current ?? (await this.store.lastChat(sidOf(socket)));
     if (!chatId) return ack({ ok: false, error: 'no_chat' });
     const chat = await this.store.getChat(chatId);
-    if (!chat || (chat.a !== socket.id && chat.b !== socket.id)) return ack({ ok: false, error: 'no_chat' });
-    if (!(await this.store.claimReport(chatId, socket.id))) return ack({ ok: false, error: 'already_reported' });
+    if (!chat || (chat.a !== sidOf(socket) && chat.b !== sidOf(socket))) return ack({ ok: false, error: 'no_chat' });
+    if (!(await this.store.claimReport(chatId, sidOf(socket)))) return ack({ ok: false, error: 'already_reported' });
 
-    const iAmA = chat.a === socket.id;
+    const iAmA = chat.a === sidOf(socket);
 
     // End the chat first so the reporter is safe immediately.
-    if (sess?.state === 'CONNECTED' && sess.chat === chatId) await this.endChat(socket.id, 'report');
+    if (sess?.state === 'CONNECTED' && sess.chat === chatId) await this.endChat(sidOf(socket), 'report');
 
     await this.store.blockPair(data.dev, iAmA ? chat.devB : chat.devA);
     await this.fileReport({
       reporterIp: data.ip,
       reporterDevice: data.dev,
-      reporterSid: socket.id,
+      reporterSid: sidOf(socket),
       reportedIp: iAmA ? chat.ipB : chat.ipA,
       reportedDevice: iAmA ? chat.devB : chat.devA,
       reported: introOf(chat, !iAmA),
@@ -442,8 +551,8 @@ export class ChatService {
     const data = socket.data as SocketData;
     const chat = await this.store.getChat(chatId);
     if (!chat) return;
-    const iAmA = chat.a === socket.id;
-    await this.endChat(socket.id, 'filter');
+    const iAmA = chat.a === sidOf(socket);
+    await this.endChat(sidOf(socket), 'filter');
     if (!(await this.store.claimReport(chatId, 'filter'))) return;
     await this.fileReport({
       reporterIp: iAmA ? chat.ipB : chat.ipA,
@@ -531,8 +640,8 @@ export class ChatService {
     const room = target.kind === 'device' ? `dev:${target.id}` : `ip:${target.id}`;
     const sockets = await this.io.in(room).fetchSockets();
     for (const s of sockets) {
-      await this.endChat(s.id, 'banned');
-      this.notifyBanned(s.id, ban);
+      await this.endChat(sidOf(s), 'banned');
+      this.notifyBanned(sidOf(s), ban);
     }
     return ban;
   }
@@ -573,14 +682,14 @@ export class ChatService {
       const data = socket.data as SocketData;
       const idleFor = now - data.lastActive;
       if (idleFor < Math.min(chatIdle, searchIdle)) continue;
-      const sess = await this.store.getSession(socket.id);
+      const sess = await this.store.getSession(sidOf(socket));
       if (sess?.state === 'CONNECTED' && idleFor >= chatIdle) {
         // Someone who is only reading is not idle: count the partner's messages too.
         const chat = sess.chat ? await this.store.getChat(sess.chat) : null;
         if (chat && now - chat.last < chatIdle) continue;
-        await this.endChat(socket.id, 'idle');
+        await this.endChat(sidOf(socket), 'idle');
       } else if (sess?.state === 'SEARCHING' && idleFor >= searchIdle) {
-        await this.endChat(socket.id, 'idle');
+        await this.endChat(sidOf(socket), 'idle');
         socket.emit('notice', { code: 'search_timeout', message: 'Search stopped after a while with no match. Press New chat to try again.' });
       }
     }
@@ -601,7 +710,12 @@ export class ChatService {
     clearInterval(this.heartbeatTimer);
     clearTimeout(this.heartbeatPending);
     const sockets = [...this.io.sockets.sockets.values()];
-    await Promise.allSettled(sockets.map((s) => this.endChat(s.id, 'restart')));
+    await Promise.allSettled(sockets.map((s) => this.endChat(sidOf(s), 'restart')));
+    // Seats waiting for their tab to come back would never be closed once this instance is gone.
+    await Promise.allSettled([...this.away].map(([sid, { conn, timer }]) => {
+      clearTimeout(timer);
+      return this.expireAway(sid, conn);
+    }));
     this.io.local.emit('notice', { code: 'restart', message: 'Server update in progress. Reconnecting…' });
     await this.store.removeNode(this.nodeId);
   }

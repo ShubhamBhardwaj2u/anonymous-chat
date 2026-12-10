@@ -429,7 +429,8 @@ describe('matching and messaging', () => {
   });
 
   it('tells the partner when someone skips or disconnects', async () => {
-    const { port } = await boot();
+    // With no grace period, a dropped connection ends the chat at once (see "coming back" below).
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '0' });
     const { a, b } = await pair(port);
     const ended = once(b, 'ended');
     a.emit('leave');
@@ -475,6 +476,142 @@ describe('matching and messaging', () => {
     const ended = once(a, 'ended');
     b.emit('leave');
     expect((await ended).by).toBe('stranger');
+  });
+});
+
+describe('coming back after a dropped connection', () => {
+  // Phones freeze background tabs, which drops the connection. The chat is kept for a grace period,
+  // and the same tab (same device, holding its resume token) takes its seat back.
+  async function dropAndPrepare(port: number) {
+    const { a, b } = await pair(port);
+    const token = (await a.seat).token;
+    expect(token).toBeTruthy();
+    return { a, b, token };
+  }
+
+  it('keeps the chat, tells the stranger, and replays what was missed', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const { a, b, token } = await dropAndPrepare(port);
+    const first = once(b, 'message');
+    expect((await emitAck(a, 'message', 'before the drop')).ok).toBe(true);
+    const since = (await first).ts as number;
+
+    const away = once(b, 'partner_away');
+    a.close();
+    expect(await away).toEqual({ seconds: 2 });
+    // The stranger keeps typing while a is gone: delivered on return.
+    expect((await emitAck(b, 'message', 'are you there?')).ok).toBe(true);
+
+    const back = once(b, 'partner_back');
+    const a2 = await client(port, a.ip, a.device, { resume: token, since });
+    const seat = await a2.seat;
+    expect(seat.resumed).toBe(true);
+    expect(seat.chat!.lines.map((l) => [l.mine, l.text])).toEqual([[false, 'are you there?']]);
+    await back;
+
+    // Same chat, both ways.
+    const toB = once(b, 'message');
+    expect((await emitAck(a2, 'message', 'back now')).ok).toBe(true);
+    expect((await toB).text).toBe('back now');
+    const toA = once(a2, 'message');
+    b.emit('message', 'welcome back');
+    expect((await toA).text).toBe('welcome back');
+    // The old connection's grace timer must not end the chat later.
+    await noEvent(b, 'ended', 2500);
+  });
+
+  it('a full reload (no "since") gets the whole chat back, both sides', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const { a, b, token } = await dropAndPrepare(port);
+    const got = once(b, 'message');
+    await emitAck(a, 'message', 'mine');
+    await got;
+    const got2 = once(a, 'message');
+    b.emit('message', 'theirs');
+    await got2;
+    a.close();
+    const a2 = await client(port, a.ip, a.device, { resume: token });
+    const seat = await a2.seat;
+    expect(seat.chat!.lines.map((l) => [l.mine, l.text])).toEqual([[true, 'mine'], [false, 'theirs']]);
+  });
+
+  it('ends the chat as a disconnect when the tab does not come back in time', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '1' });
+    const { a, b, token } = await dropAndPrepare(port);
+    const ended = once(b, 'ended', 4000);
+    a.close();
+    expect(await ended).toEqual({ by: 'stranger', reason: 'disconnect' });
+    // Too late: a fresh seat, not the old chat.
+    const a2 = await client(port, a.ip, a.device, { resume: token });
+    expect((await a2.seat).resumed).toBe(false);
+    // And b can find someone new right away.
+    const mb = once(b, 'searching');
+    b.emit('search', {});
+    await mb;
+  });
+
+  it('takes the seat from an old connection that still looks alive', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const { a, b, token } = await dropAndPrepare(port);
+    const replaced = once(a, 'replaced');
+    const gone = once(a, 'disconnect');
+    const a2 = await client(port, a.ip, a.device, { resume: token });
+    expect((await a2.seat).resumed).toBe(true);
+    await replaced;
+    await gone;
+    // The old connection closing is not the chat ending.
+    await noEvent(b, 'ended', 500);
+    const toB = once(b, 'message');
+    expect((await emitAck(a2, 'message', 'still here')).ok).toBe(true);
+    expect((await toB).text).toBe('still here');
+  });
+
+  it('tells the returning tab when the stranger left while it was away', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const { a, b, token } = await dropAndPrepare(port);
+    const away = once(b, 'partner_away');
+    a.close();
+    await away;
+    b.emit('leave');
+    await once(b, 'ended');
+    const a2 = await client(port, a.ip, a.device, { resume: token });
+    expect((await a2.seat).resumed).toBe(false);
+    // The seat still works for a new search.
+    const s = once(a2, 'searching');
+    a2.emit('search', {});
+    await s;
+  });
+
+  it('refuses a resume token from another device, or a forged one', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const { a, token } = await dropAndPrepare(port);
+    a.close();
+    const other = await client(port, a.ip, undefined, { resume: token }); // same network, different browser
+    expect((await other.seat).resumed).toBe(false);
+    // Flip one character of the signature (not the last one: its low bits are only base64 padding).
+    const i = token.lastIndexOf('.') + 5;
+    const tampered = token.slice(0, i) + (token[i] === 'A' ? 'B' : 'A') + token.slice(i + 1);
+    const forged = await client(port, a.ip, a.device, { resume: tampered });
+    expect((await forged.seat).resumed).toBe(false);
+  });
+
+  it('works across instances: the tab can come back on another server', async () => {
+    const s1 = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const s2 = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const { a, b } = await pair(s1.port, s2.port);
+    const token = (await a.seat).token;
+    const away = once(b, 'partner_away');
+    a.close();
+    await away;
+    const back = once(b, 'partner_back');
+    const a2 = await client(s2.port, a.ip, a.device, { resume: token });
+    expect((await a2.seat).resumed).toBe(true);
+    await back;
+    const toA = once(a2, 'message');
+    b.emit('message', 'hello across');
+    expect((await toA).text).toBe('hello across');
+    // s1's grace timer for the old connection must leave the chat alone.
+    await noEvent(b, 'ended', 2500);
   });
 });
 

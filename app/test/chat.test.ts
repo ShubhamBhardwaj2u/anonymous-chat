@@ -499,8 +499,8 @@ describe('coming back after a dropped connection', () => {
     const away = once(b, 'partner_away');
     a.close();
     expect(await away).toEqual({ seconds: 2 });
-    // The stranger keeps typing while a is gone: delivered on return.
-    expect((await emitAck(b, 'message', 'are you there?')).ok).toBe(true);
+    // The stranger keeps typing while a is gone: accepted as waiting, delivered on return.
+    expect(await emitAck(b, 'message', 'are you there?')).toMatchObject({ ok: true, queued: true });
 
     const back = once(b, 'partner_back');
     const a2 = await client(port, a.ip, a.device, { resume: token, since });
@@ -514,7 +514,9 @@ describe('coming back after a dropped connection', () => {
     expect((await emitAck(a2, 'message', 'back now')).ok).toBe(true);
     expect((await toB).text).toBe('back now');
     const toA = once(a2, 'message');
-    b.emit('message', 'welcome back');
+    const ack = await emitAck(b, 'message', 'welcome back');
+    expect(ack.ok).toBe(true);
+    expect(ack.queued).toBeUndefined(); // a is back: a normal delivery again
     expect((await toA).text).toBe('welcome back');
     // The old connection's grace timer must not end the chat later.
     await noEvent(b, 'ended', 2500);

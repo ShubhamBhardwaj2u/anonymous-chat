@@ -50,7 +50,8 @@ interface SocketData {
   ready: Promise<void>;
 }
 
-type Ack = (res: { ok: boolean; error?: string; ts?: number }) => void;
+/** `queued`: accepted, but the partner is away; it is delivered when they come back. */
+type Ack = (res: { ok: boolean; error?: string; ts?: number; queued?: boolean }) => void;
 const noAck: Ack = () => {};
 
 /**
@@ -489,6 +490,8 @@ export class ChatService {
     this.io.to(sess.partner).emit('message', { text: verdict.text, ts });
     metrics.messages.inc();
     void this.store.stat('messages');
+    // The sender should see that it is waiting, not that it arrived.
+    if (await this.store.isAway(sess.partner)) return ack({ ok: true, ts, queued: true });
     ack({ ok: true, ts });
   }
 

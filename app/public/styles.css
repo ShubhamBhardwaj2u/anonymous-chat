@@ -435,3 +435,8 @@ body { font-size: 14.5px; }
 }
 body.in-chat { min-height: 0; height: var(--vvh, 100dvh); overflow: hidden; }
 body.in-chat .chat { height: auto; flex: 1; }
+
+/* A message waiting for a stranger whose connection dropped: faded, with a small delivery line. */
+.msg.queued { opacity: .55; }
+.msg .delivery { display: block; font-size: 11px; opacity: .85; margin-top: 2px; text-align: right; }
+.msg.failed .delivery { opacity: 1; }

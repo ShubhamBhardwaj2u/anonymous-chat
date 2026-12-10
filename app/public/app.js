@@ -352,7 +352,12 @@ function connect() {
     hideTyping();
     sys(`Stranger's connection dropped. Waiting up to ${Number(seconds) || 60}s for them to come back…`, { small: true });
   });
-  socket.on('partner_back', () => { if (phase === 'chatting') sys('Stranger is back.', { small: true }); });
+  socket.on('partner_back', () => {
+    if (phase !== 'chatting') return;
+    sys('Stranger is back.', { small: true });
+    // What was sent meanwhile has now been handed to them.
+    for (const b of els.messages.querySelectorAll('.msg.queued')) setDelivery(b, '', 'Delivered');
+  });
   // This chat was picked up by a newer copy of this tab (e.g. a duplicated tab): stop here.
   socket.on('replaced', () => {
     seatToken = null;
@@ -427,6 +432,7 @@ function connect() {
 
   socket.on('ended', ({ by, reason }) => {
     const wasChatting = phase === 'chatting';
+    for (const b of els.messages.querySelectorAll('.msg.queued')) setDelivery(b, 'failed', 'Not delivered: the stranger left');
     setPhase('ended');
     canReportPrevious = wasChatting && reason !== 'report';
     if (autoNext && by === 'you' && reason === 'skip') {
@@ -478,6 +484,18 @@ function connect() {
   socket.on('banned', (b) => showBanned(b));
 
   socket.connect();
+}
+
+/**
+ * A sent message's delivery line: 'queued' (the stranger is away; it waits for them),
+ * '' (delivered after waiting), or 'failed' (they never came back).
+ */
+function setDelivery(bubble, state, text) {
+  bubble.classList.remove('queued');
+  if (state) bubble.classList.add(state);
+  let line = bubble.querySelector('.delivery');
+  if (!line) { line = document.createElement('span'); line.className = 'delivery'; bubble.append(line); }
+  line.textContent = text;
 }
 
 /** While reconnecting, the chat stays on screen but nothing can be sent. */
@@ -591,7 +609,12 @@ function sendMessage() {
   els.send.disabled = true;
   stopTyping();
   socket.timeout(8000).emit('message', text, (err, res) => {
-    if (!err && res?.ok) { bubble.classList.remove('pending'); lastSeenTs = Math.max(lastSeenTs, res.ts || 0); return; }
+    if (!err && res?.ok) {
+      bubble.classList.remove('pending');
+      lastSeenTs = Math.max(lastSeenTs, res.ts || 0);
+      if (res.queued) setDelivery(bubble, 'queued', 'Waits for stranger…');
+      return;
+    }
     bubble.classList.remove('pending');
     bubble.classList.add('failed');
     const r = document.createElement('span');

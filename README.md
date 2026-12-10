@@ -60,3 +60,11 @@ and `deploy/.env.example`.
 4. To chat with yourself, open the same link in a second tab. Same-device matching is switched on in Codespaces.
 5. Admin: open `<link>/admin`. The token is printed in the terminal and saved in `.devcontainer/admin-token.txt`.
 6. The Codespace sleeps after 30 minutes without use. Stop or delete it in github.com/codespaces to save free hours.
+
+### Share the test link with other people
+- In the Codespace terminal, run `bash .devcontainer/share.sh`. It makes port 3000 public and prints a link anyone can open, with no GitHub account needed. You can also do this by hand: in the **Ports** tab, right-click or long-press port 3000, choose **Port visibility**, then **Public**.
+- Visitors may first see a GitHub "you are about to visit…" page. They just tap **Continue**.
+- A small **TEST** badge shows in the header. In this mode, "Continue (test account)" gives anyone free Plus.
+- The link only works while your Codespace is running.
+- When you're done, run `bash .devcontainer/share.sh private`.
+- This is for friends and small tests only, not a public launch: the Terms are still placeholders.

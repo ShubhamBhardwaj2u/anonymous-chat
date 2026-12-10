@@ -625,6 +625,8 @@ els.theme.addEventListener('click', () => {
     document.head.append(s);
   }
   initAccount();
+  // Test builds (dev sign-in on) say so, for people a test link is shared with.
+  $('testBadge').classList.toggle('hidden', !config.devLogin);
   // Connect early (when we already hold a pass) so the online counter is live on the home page.
   if (passValid()) connect();
   else {

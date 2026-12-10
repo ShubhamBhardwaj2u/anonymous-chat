@@ -420,3 +420,8 @@ body { font-size: 14.5px; }
 [data-theme="dark"] .segmented input:checked + span { background: #34343c; box-shadow: none; }
 .more summary::after { content: ""; width: 7px; height: 7px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg); margin: 0 4px 0 2px; flex: none; }
 .more[open] summary::after { transform: rotate(45deg); }
+.test-badge { margin-left: 8px; margin-right: auto; font-size: 9.5px; font-weight: 800; letter-spacing: .08em; padding: 2px 7px; border-radius: 999px; background: var(--track); color: var(--muted); }
+/* Phones: the TEST badge sits as a small tag under the logo so the header never overflows. */
+@media (max-width: 440px) {
+  .test-badge { position: absolute; left: 8px; bottom: 2px; margin: 0; font-size: 7.5px; padding: 0 4px; line-height: 12px; }
+}

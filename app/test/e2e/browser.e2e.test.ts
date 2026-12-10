@@ -107,6 +107,8 @@ describe.skipIf(!pw)('in a real browser', () => {
   it('two strangers chat, skip, and are offered to report the previous chat', async () => {
     await start();
     const { a, b } = await pairUp();
+    // The TEST badge only appears on test servers (dev sign-in on), never on a real one.
+    expect(await a.locator('#testBadge').isVisible()).toBe(false);
     await say(a, 'hello from a');
     await expect.poll(() => b.locator('#messages').innerText()).toContain('hello from a');
     await b.click('#skipBtn');

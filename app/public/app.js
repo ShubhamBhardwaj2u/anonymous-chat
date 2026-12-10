@@ -24,7 +24,8 @@ const ERRORS = {
   link: 'Links are blocked at the start of a chat (anti-spam). Try again in a bit.',
   duplicate: 'Please don\'t repeat the same message.',
   blocked_term: 'This message breaks the rules and was not sent.',
-  safe_mode: 'Not delivered: this stranger has safe mode on. Keep it respectful.',
+  safe_mode: 'Not delivered: they have safe mode on. Keep it respectful.',
+  minor: 'This site is for adults (18+) only.',
   empty: 'Empty message.',
   server_error: 'Something went wrong. Please try again.',
 };
@@ -374,11 +375,11 @@ function connect() {
     if (phase !== 'chatting') return;
     partnerAway = true;
     hideTyping();
-    sys(`Stranger's connection dropped. Waiting up to ${Number(seconds) || 60}s for them to come back…`, { small: true });
+    sys(`${inRoomChat ? 'The other person\'s' : 'Stranger\'s'} connection dropped. Waiting up to ${Number(seconds) || 60}s for them to come back…`, { small: true });
   });
   socket.on('partner_back', () => {
     if (phase !== 'chatting') return;
-    sys('Stranger is back.', { small: true });
+    sys(inRoomChat ? 'They\'re back.' : 'Stranger is back.', { small: true });
     // What was sent meanwhile has now been handed to them.
     partnerAway = false;
   });
@@ -568,7 +569,7 @@ const TICKS = {
   delivered: '<svg viewBox="0 0 20 16"><path d="M1 8.5l3 3 7-7M8.5 10.5l1 1 7-7"/></svg>',
   undelivered: '<b>!</b>',
 };
-const TICK_LABEL = { sending: 'Sending', sent: 'Sent', delivered: 'Delivered', undelivered: 'Not delivered: the stranger left' };
+const TICK_LABEL = { sending: 'Sending', sent: 'Sent', delivered: 'Delivered', undelivered: 'Not delivered: they left' };
 function setTick(bubble, state) {
   const tick = bubble.querySelector('.tick');
   if (!tick || bubble.dataset.tick === 'delivered') return; // never go back from delivered
@@ -585,7 +586,7 @@ function setReconnecting(on) {
   els.input.disabled = on || phase !== 'chatting';
   els.send.disabled = on || phase !== 'chatting' || !els.input.value.trim();
   els.input.placeholder = on ? 'Reconnecting…' : 'Type a message…';
-  els.status.textContent = on ? 'Reconnecting…' : phase === 'chatting' ? 'Connected to a stranger' : els.status.textContent;
+  els.status.textContent = on ? 'Reconnecting…' : phase === 'chatting' ? (inRoomChat ? '🔒 Private chat' : 'Connected to a stranger') : els.status.textContent;
 }
 
 /** The server tells this tab which seat it holds, and (when we asked) where our chat stands. */
@@ -600,7 +601,8 @@ function onSeat({ token, resumed, chat } = {}) {
     if (wasRestoring) {
       // The page was reloaded: rebuild the chat from what the server kept.
       show('chat');
-      els.messages.replaceChildren(introCard({ gender: chat.gender, country: chat.country, note: chat.note, common: [] }));
+      inRoomChat = Boolean(chat.room); // a private chat stays private after a reload
+      els.messages.replaceChildren(introCard({ gender: chat.gender, country: chat.country, note: chat.note, common: [], kicker: inRoomChat ? 'Private chat with' : undefined }));
       seenTheirs = new Set();
     }
     setPhase('chatting');
@@ -622,7 +624,9 @@ function onSeat({ token, resumed, chat } = {}) {
   setPhase('ended');
   sys(wasRestoring ? 'Your last chat has ended.' : 'The chat ended while you were offline.', {
     strong: true,
-    actions: [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }],
+    actions: inRoomChat
+      ? [{ label: 'Back to home', cls: 'btn btn-primary', onClick: () => goHome() }]
+      : [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }],
   });
 }
 
@@ -658,8 +662,9 @@ async function startRoom(joinId = null, pin = '') {
 }
 
 function emitRoom() {
-  if (room?.id) socket.emit('room_join', { id: room.id, pin: room.pin });
-  else socket.emit('room_create');
+  // Safe mode goes along: private chats skip 'search', which is where it is normally sent.
+  if (room?.id) socket.emit('room_join', { id: room.id, pin: room.pin, safe: safeOn() });
+  else socket.emit('room_create', { safe: safeOn() });
 }
 
 function cancelRoom() {
@@ -1090,7 +1095,7 @@ function introCard({ gender, country, note: theirNote, common, kicker = 'You\'re
   const body = mk('div', 'intro-body');
   const who = [{ f: 'Woman', m: 'Man', x: 'Other' }[gender], /^[A-Z]{2}$/.test(country) ? `${flag(country)} ${countryName(country)}` : '']
     .filter(Boolean).join(' · ');
-  body.append(mk('div', 'intro-kicker', kicker), mk('div', 'intro-who', who || (kicker === 'You\'re chatting with' ? 'A stranger' : 'Your guest')));
+  body.append(mk('div', 'intro-kicker', kicker), mk('div', 'intro-who', who || (kicker === 'You\'re chatting with' ? 'A stranger' : 'Your friend')));
   if (theirNote) body.append(mk('p', 'intro-note', `“${theirNote}”`));
   if (common.length) {
     const row = mk('div', 'intro-tags', 'You both like');
@@ -1131,7 +1136,11 @@ if (els.genderSeg && els.country && els.wantSeg) {
   els.onlyCheck.checked = Boolean(profile.only);
   // "Only" is a safety option for women; for everyone else a preference always relaxes to anyone.
   els.safeCheck = $('safeCheck');
-  els.safeCheck.addEventListener('change', () => { profile = { ...profile, safe: els.safeCheck.checked }; store.set('profile', profile); });
+  els.safeCheck.addEventListener('change', () => {
+    profile = { ...profile, safe: els.safeCheck.checked };
+    store.set('profile', profile);
+    if (socket?.connected) socket.emit('safe', safeOn()); // applies to the chat already open, too
+  });
   const syncWant = () => {
     // Safe mode: offered to women, on unless they switched it off.
     $('safeRow').classList.toggle('hidden', profile.gender !== 'f');

@@ -374,6 +374,25 @@ describe.skipIf(!pw)('in a real browser', () => {
     expect(await host.locator('#messages').innerText()).not.toContain('matched again');
   });
 
+  it('private chat: safe mode hides explicit messages, and a reload keeps the chat private', async () => {
+    await start({ RECONNECT_GRACE_SECONDS: '30' });
+    const host = await stranger({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
+    await host.click('#genderSeg label:nth-child(1)'); // a woman: safe mode is on by default
+    const { link, pin } = await createRoom(host);
+    const friend = await stranger();
+    await joinRoom(friend, link, pin);
+    await host.waitForSelector('#input:not([disabled])');
+    await say(friend, 'chut kesi hai');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('Safe mode hid an explicit message');
+    expect(await host.locator('#messages').innerText()).not.toContain('chut');
+
+    await host.reload();
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('Chat restored.');
+    expect(await host.locator('.intro-kicker').innerText()).toMatch(/private chat with/i);
+    expect(await host.locator('#statusText').innerText()).toContain('Private chat');
+    expect(await host.locator('#skipBtn').innerText()).toMatch(/^Leave/);
+  });
+
   it('private chat: cancelling the wait turns the link off', async () => {
     await start();
     const host = await stranger();

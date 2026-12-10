@@ -5,7 +5,7 @@ import type { Config } from '../config.js';
 import { ContentFilter, normaliseTags } from '../core/filter.js';
 import { clientIp, hashIp } from '../core/ip.js';
 import { metrics } from '../core/metrics.js';
-import { checkNote } from '../core/note.js';
+import { checkNote, statesMinorAge } from '../core/note.js';
 import { pinHash, readAccount, readPass, readResume, signResume } from '../core/pass.js';
 import { parseProfile } from '../core/profile.js';
 import { isExplicit } from '../core/safe.js';
@@ -65,6 +65,8 @@ const ESCALATION_MINUTES = [0, 0, 15, 60, 360, 1440];
 /** Refresh the Redis session TTL at most this often per socket. */
 const TOUCH_EVERY_MS = 60_000;
 /** A private room id: 128 random bits, base64url. */
+/** Safe mode as a private-chat request sends it: `{ safe: true }`. */
+const safeFlag = (p: unknown) => Boolean(p && typeof p === 'object' && (p as { safe?: unknown }).safe === true);
 const ROOM_ID = /^[A-Za-z0-9_-]{22}$/;
 /** Explicit messages a safe-mode user is spared before the chat is ended for them. */
 const SAFE_STRIKES_TO_END = 3;
@@ -223,12 +225,14 @@ export class ChatService {
     };
 
     on('search', (payload: unknown) => this.onSearch(socket, payload));
+    // Safe mode switched on or off mid-chat: it counts from the next message.
+    on('safe', (on: unknown) => this.store.setSafe(sidOf(socket), on === true));
     on('cancel', () => this.onCancel(socket));
     on('leave', () => this.endChat(sidOf(socket), 'skip'));
     on('message', (text: unknown, ack: unknown) => this.onMessage(socket, text, typeof ack === 'function' ? (ack as Ack) : noAck));
     on('typing', (isTyping: unknown) => this.onTyping(socket, isTyping === true));
     on('delivered', (ts: unknown) => this.onDelivered(socket, ts));
-    on('room_create', () => this.onRoomCreate(socket));
+    on('room_create', (p: unknown) => this.onRoomCreate(socket, p));
     on('room_join', (id: unknown) => this.onRoomJoin(socket, id));
     on('room_cancel', () => this.onRoomCancel(socket));
     on('report', (payload: unknown, ack: unknown) =>
@@ -305,7 +309,7 @@ export class ChatService {
       .filter((l) => l.ts > (data.resumeSince ?? 0))
       .map((l) => ({ mine: l.from === sid, text: l.text, ts: l.ts }));
     // introOf(chat, true) is side A's intro: the stranger is side A when this tab is side B.
-    socket.emit('session', { token, resumed: true, chat: { ...introOf(chat, chat.b === sid), lines } });
+    socket.emit('session', { token, resumed: true, chat: { ...introOf(chat, chat.b === sid), room: chat.room, lines } });
     this.io.to(sess.partner).emit('partner_back');
     metrics.drops.inc({ outcome: 'back' });
     this.log.debug('chat resumed after a dropped connection');
@@ -430,7 +434,7 @@ export class ChatService {
    * A private room: a secret link for one chat with one person (see ROOM_JOIN). The creator waits in it
    * straight away. Same 18+ pass, bans, filters and reports as random chat; it is deleted when the chat ends.
    */
-  private async onRoomCreate(socket: Socket): Promise<void> {
+  private async onRoomCreate(socket: Socket, raw: unknown): Promise<void> {
     const data = socket.data as SocketData;
     const ban = await this.store.activeBan(data.dev, data.ip);
     if (ban) return this.notifyBanned(data.sid, ban);
@@ -450,7 +454,7 @@ export class ChatService {
     const pin = String(randomInt(0, 1_000_000)).padStart(6, '0');
     await this.store.createRoom(data.dev, id, pinHash(id, pin, this.cfg.SESSION_SECRET));
     metrics.rooms.inc({ event: 'created' });
-    await this.enterRoom(socket, id, pin, true);
+    await this.enterRoom(socket, id, pin, safeFlag(raw), true);
   }
 
   private async onRoomJoin(socket: Socket, raw: unknown): Promise<void> {
@@ -463,10 +467,10 @@ export class ChatService {
       metrics.rejected.inc({ reason: 'room_join_rate' });
       return void socket.emit('room_error', { code: 'slow_down' });
     }
-    await this.enterRoom(socket, id, typeof pin === 'string' && /^\d{6}$/.test(pin) ? pin : '');
+    await this.enterRoom(socket, id, typeof pin === 'string' && /^\d{6}$/.test(pin) ? pin : '', safeFlag(raw));
   }
 
-  private async enterRoom(socket: Socket, id: string, pin: string, created = false): Promise<void> {
+  private async enterRoom(socket: Socket, id: string, pin: string, safe: boolean, created = false): Promise<void> {
     const data = socket.data as SocketData;
     clearTimeout(data.fallbackTimer);
     await this.endChat(data.sid, 'skip'); // stop a search (or chat) this tab was in
@@ -478,6 +482,8 @@ export class ChatService {
       await this.store.createSession(data.sid, data.ip, data.dev, socket.id);
       res = await join();
     }
+    // Safe mode protects private chats too. (Random chats send it with 'search'; rooms skip that step.)
+    if (res.kind === 'waiting' || res.kind === 'matched') await this.store.setSafe(data.sid, safe);
     // Only the creator is told the PIN (once, when the room is made); they pass it on themselves.
     const info = created ? { id, pin } : { id };
     if (res.kind === 'waiting') return void socket.emit('room', info);
@@ -557,6 +563,13 @@ export class ChatService {
         await this.autoFlag(socket, sess.chat, typeof raw === 'string' ? raw : '', verdict.severe, verdict.term);
       }
       return ack({ ok: false, error: verdict.reason });
+    }
+    // Child safety first: someone saying they are under 18 is not delivered, the chat ends, and a
+    // high-priority report goes to moderators (with the usual cooldown on that browser).
+    if (statesMinorAge(verdict.text)) {
+      metrics.rejected.inc({ reason: 'minor_age' });
+      ack({ ok: false, error: 'minor' });
+      return this.autoFlag(socket, sess.chat, verdict.text, true, 'stated age under 18', 'underage');
     }
     data.recent = [...data.recent.slice(-4), verdict.text.toLowerCase()];
     // Safe mode (on by default for women): explicit messages are not delivered. The word check runs
@@ -653,7 +666,7 @@ export class ChatService {
   }
 
   /** A blocked term was sent: treat it as a high-priority report against the sender. */
-  private async autoFlag(socket: Socket, chatId: string, raw: string, severe: boolean, term: string): Promise<void> {
+  private async autoFlag(socket: Socket, chatId: string, raw: string, severe: boolean, term: string, reason?: ReportReason): Promise<void> {
     const data = socket.data as SocketData;
     const chat = await this.store.getChat(chatId);
     if (!chat) return;
@@ -668,8 +681,8 @@ export class ChatService {
       reportedDevice: data.dev,
       reported: introOf(chat, iAmA),
       chatId,
-      reason: severe ? 'illegal' : 'spam',
-      details: `Automatic: matched /${term}/ in message: ${raw.slice(0, 300)}`,
+      reason: reason ?? (severe ? 'illegal' : 'spam'),
+      details: reason ? `Automatic: ${term}: ${raw.slice(0, 300)}` : `Automatic: matched /${term}/ in message: ${raw.slice(0, 300)}`,
       source: 'filter',
     });
   }

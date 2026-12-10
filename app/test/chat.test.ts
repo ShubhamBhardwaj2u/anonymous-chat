@@ -782,6 +782,34 @@ describe('private rooms', () => {
     expect(await gone).toEqual({ code: 'gone' });
   });
 
+  it('safe mode protects private chats too, and can be switched on mid-chat', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const room = once<Room>(a, 'room');
+    a.emit('room_create', { safe: true });
+    const r = await room;
+    const b = await client(port);
+    await joinRoom(b, r);
+    expect(await emitAck(b, 'message', 'chut kesi hai')).toEqual({ ok: false, error: 'safe_mode' });
+    // The other way round: b has it off, then turns it on.
+    expect(await emitAck(a, 'message', 'u r sexy')).toMatchObject({ ok: true });
+    b.emit('safe', true);
+    await sleep(100);
+    expect(await emitAck(a, 'message', 'u r sexy')).toEqual({ ok: false, error: 'safe_mode' });
+  });
+
+  it('a private chat is still private after the phone reloads', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const a = await client(port);
+    const r = await createRoom(a);
+    const b = await client(port);
+    await joinRoom(b, r);
+    const { token } = await a.seat;
+    a.close();
+    const a2 = await client(port, a.ip, a.device, { resume: token });
+    expect((await a2.seat).chat).toMatchObject({ room: true });
+  });
+
   it('the link alone is not enough: a wrong PIN is refused, and too many close the room', async () => {
     const { port } = await boot({ ROOM_PIN_TRIES: '4' });
     const a = await client(port);
@@ -839,6 +867,18 @@ describe('private rooms', () => {
 });
 
 describe('safety', () => {
+  it('a message saying the sender is under 18 is not delivered, ends the chat and is reported', async () => {
+    const { port } = await boot();
+    const { a, b } = await pair(port);
+    await emitAck(a, 'message', 'hi');
+    const ended = once(b, 'ended');
+    expect(await emitAck(a, 'message', 'i am 15 btw')).toEqual({ ok: false, error: 'minor' });
+    await noEvent(b, 'message', 100).catch(() => undefined);
+    expect(await ended).toEqual({ by: 'stranger', reason: 'skip' });
+    const reports = (await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json()) as Array<{ reason: string; priority: string; source: string }>;
+    expect(reports[0]).toMatchObject({ reason: 'underage', priority: 'high', source: 'filter' });
+  });
+
   it('a report ends the chat, stores evidence, and blocks re-matching the pair', async () => {
     const { port } = await boot();
     const { a, b } = await pair(port);

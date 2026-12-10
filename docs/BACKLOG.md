@@ -150,6 +150,11 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
   - No random chat starts after a private one ("Leave" and "Home" instead of "Skip" and "New").
   - Opening the link in an open tab works too, and the waiting screen (with the PIN) survives a phone reloading the tab.
   - Metric: `chat_rooms_total{event="created"|"chat"|"bad_pin"|"locked"}`. Covered by unit and e2e tests.
+  - ✅ Bugs found testing on a phone (2026-12-10):
+    - Safe mode was ignored in private chats (it was only sent with a random search). It is now sent with the room, and also when switched mid-chat.
+    - After a reload or a dropped connection, a private chat turned into a "stranger" chat (wrong header, and Skip would start a random chat).
+    - Private-chat wording: no "stranger" or "won't be matched again" texts, and different messages for the PIN guesser and the person waiting.
+- ✅ **Child safety in messages:** a message where the sender says they are under 18 is not delivered, ends the chat and files a high-priority `underage` report (CLAUDE.md rule; before, only notes were checked).
 - P4. **Friends** (paid to send a request; free to accept).
   - After a chat, either person can send "Add as friend". It needs both to accept, never one-sided.
   - Friends get a permanent private room, plus "online now" and a notification when the friend is waiting.

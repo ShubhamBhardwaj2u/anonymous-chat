@@ -68,6 +68,21 @@ backup, and change the DNS record. Nothing in the app knows which cloud it is on
    - **Desktop:** closing the page there ends the chat at once, with no wait.
    - Nothing new is stored: the transcript already existed (60 lines, report evidence).
 
+6. **Private chats (rooms).** `room_create` makes `room:<id>` (a 22-character random id, 128 bits) and
+   puts the creator in it to wait. The link is `/#room=<id>`: the id is in the hash, so it never reaches
+   server or proxy logs, and the page removes it from the address bar.
+   - **PIN:** the server also makes a 6-digit PIN, told only to the creator, and keeps only an HMAC of it
+     (`SESSION_SECRET`, bound to the room id). The joiner sends `{id, pin}`. After `ROOM_PIN_TRIES` (5) wrong
+     PINs the room is deleted, so guessing has about a 1 in 200,000 chance. Joins are also rate limited per browser.
+   - **Misuse:** a browser reported in the last 24h can't create rooms. Reports from a private chat are high
+     priority and tagged `privateChat`. Messages still pass the same filters; nothing extra is stored.
+   - `room_join` runs the `ROOM_JOIN` Lua script: it checks the room still exists and is waiting, that the
+     joiner is not the creator's device and not blocked by a report, then pairs both atomically into a
+     normal chat (the chat hash carries `room=<id>`). Everything after that (messages, reports, drops) is
+     the same as a random chat.
+   - The room is deleted when that chat ends (`LEAVE`), when the creator cancels (`ROOM_LEAVE`), or after 24h.
+   - A private chat is not followed by an automatic random search.
+
 ## Identity: device first, IP second
 
 India's mobile carriers put thousands of people behind one public IPv4 address (CGNAT). If identity
@@ -94,23 +109,10 @@ trust scores for anything that is paid for.
 | Abuse | Report button (7 reasons) → chat ends instantly, pair never re-matched, evidence transcript saved for moderators |
 | Escalation | Reports from **different** devices within 24h: 1 = pair block only, 2 = 15 min, 3 = 1 h, 4 = 6 h, 5+ = 24 h + high priority (all device cooldowns). `underage`/`illegal` = at least 1 h + high priority, and the IP too for at most 1 h |
 | Illegal content | `BLOCKED_TERMS_FILE` regex list → message dropped, chat ended, high-priority auto-report |
+| Minors | A note mentioning an age under 18 is refused. A **message** where the sender says they are under 18 ("i am 15", "main 15 saal ki hu", "16 f") is not delivered, the chat ends, and an `underage` auto-report is filed (1 h device + IP cooldown until a moderator decides). The message check is stricter than the note check, so "i am 15 minutes away" passes |
+| Safe mode | Explicit words (English + Hinglish) are not delivered to a safe-mode user; 3 tries end the chat. Applies to random and private chats, and switching it on mid-chat counts from the next message |
 | Moderators | `/admin` panel: review reports with transcripts, ban the device (24h / 7d / permanent, optionally the IP for up to 1 h), lift bans, read appeals and lift the ban they refer to |
 | Privacy | Raw IPs never stored (HMAC-SHA256 hash, IPv6 grouped by /64). Messages are never logged. Transcripts auto-delete 5 min after a chat unless reported. Reports (with evidence) are kept 30 days; a slim history per device (reason, date, outcome, no messages) 180 days, to spot repeat offenders. No access logs. |
-
-6. **Private chats (rooms).** `room_create` makes `room:<id>` (a 22-character random id, 128 bits) and
-   puts the creator in it to wait. The link is `/#room=<id>`: the id is in the hash, so it never reaches
-   server or proxy logs, and the page removes it from the address bar.
-   - **PIN:** the server also makes a 6-digit PIN, told only to the creator, and keeps only an HMAC of it
-     (`SESSION_SECRET`, bound to the room id). The joiner sends `{id, pin}`. After `ROOM_PIN_TRIES` (5) wrong
-     PINs the room is deleted, so guessing has about a 1 in 200,000 chance. Joins are also rate limited per browser.
-   - **Misuse:** a browser reported in the last 24h can't create rooms. Reports from a private chat are high
-     priority and tagged `privateChat`. Messages still pass the same filters; nothing extra is stored.
-   - `room_join` runs the `ROOM_JOIN` Lua script: it checks the room still exists and is waiting, that the
-     joiner is not the creator's device and not blocked by a report, then pairs both atomically into a
-     normal chat (the chat hash carries `room=<id>`). Everything after that (messages, reports, drops) is
-     the same as a random chat.
-   - The room is deleted when that chat ends (`LEAVE`), when the creator cancels (`ROOM_LEAVE`), or after 24h.
-   - A private chat is not followed by an automatic random search.
 
 ## Redis key map (`ac:` prefix)
 

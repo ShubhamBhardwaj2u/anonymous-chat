@@ -196,6 +196,12 @@ export class Store {
     await this.redis.hset(this.k('sess', sid), 'gender', p.gender, 'country', p.country, 'want', p.want, 'only', p.only ? '1' : '', 'safe', p.safe ? '1' : '');
   }
 
+  /** Safe mode on/off, without touching the rest of the profile (private chats, or a mid-chat change). */
+  async setSafe(sid: string, on: boolean): Promise<void> {
+    const key = this.k('sess', sid);
+    if (await this.redis.exists(key)) await this.redis.hset(key, 'safe', on ? '1' : '');
+  }
+
   async isSafe(sid: string): Promise<boolean> {
     return (await this.redis.hget(this.k('sess', sid), 'safe')) === '1';
   }
@@ -314,6 +320,8 @@ export class Store {
     countryA: string;
     countryB: string;
     last: number;
+    /** The chat came from a private room link. */
+    room: boolean;
   } | null> {
     const h = await this.redis.hgetall(this.k('chat', chatId));
     if (!h.a || !h.b) return null;
@@ -331,6 +339,7 @@ export class Store {
       countryA: h.countryA ?? '',
       countryB: h.countryB ?? '',
       last: Number(h.last ?? h.start ?? 0),
+      room: Boolean(h.room),
     };
   }
 

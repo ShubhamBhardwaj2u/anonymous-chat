@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ContentFilter } from '../src/core/filter.js';
-import { checkNote } from '../src/core/note.js';
+import { checkNote, statesMinorAge } from '../src/core/note.js';
 
 const filter = new ContentFilter(1000, '');
 filter.setBlockedTerms(['!badword']);
@@ -61,5 +61,16 @@ describe('parseProfile', () => {
     expect(parseProfile({ gender: 'm', want: 'f', only: true }).only).toBe(false);
     expect(parseProfile({ gender: '', want: 'f', only: true }).only).toBe(false);
     expect(parseProfile({ gender: 'f', want: '', only: true }).only).toBe(false);
+  });
+});
+
+describe('a message stating an age under 18', () => {
+  it('catches people saying they are a minor', () => {
+    for (const t of ['i am 15', 'im 16 f', "I'm 17 years old", 'main 15 saal ki hu', 'my age is 14', 'meri age 16 hai', '16 f delhi', 'f 17', 'i am only 15.', 'hey, im 13!', 'i am 15 btw', "I'm 16 and bored"])
+      expect(statesMinorAge(t), t).toBe(true);
+  });
+  it('leaves ordinary messages alone', () => {
+    for (const t of ['i am 15 minutes away', 'my son is 15 years old', 'i am 25', 'im 18', 'at age 15 i moved to delhi', 'i have 16 cats', 'i am 1 of 3', 'main 5 baje aaunga', 'room 16 floor 2', 'i am 19 f', 'main 15 min me aata hu', 'i am 15 km from you', 'im 12th in the queue'])
+      expect(statesMinorAge(t), t).toBe(false);
   });
 });

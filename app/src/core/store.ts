@@ -42,7 +42,8 @@ export type SearchResult =
   | { kind: 'matched'; partner: string; chatId: string; common: string[] };
 
 export type RoomJoinResult =
-  | { kind: 'missing' | 'invalid' | 'gone' | 'full' | 'blocked' | 'waiting' }
+  | { kind: 'missing' | 'invalid' | 'gone' | 'blocked' | 'waiting' }
+  | { kind: 'full'; chatId: string }
   | { kind: 'bad_pin'; triesLeft: number }
   | { kind: 'locked'; waiting: string }
   | { kind: 'matched'; partner: string; chatId: string };
@@ -273,9 +274,10 @@ export class Store {
     const chatId = randomUUID();
     const res = (await this.redis.eval(ROOM_JOIN, 0, this.prefix, sid, Date.now(), roomId, chatId, allowSameDevice ? '1' : '0', pin, pinTries)) as string[];
     if (res[0] === 'matched') return { kind: 'matched', partner: res[1]!, chatId };
+    if (res[0] === 'full') return { kind: 'full', chatId: res[1] ?? '' };
     if (res[0] === 'bad_pin') return { kind: 'bad_pin', triesLeft: Number(res[1]) };
     if (res[0] === 'locked') return { kind: 'locked', waiting: res[1] ?? '' };
-    return { kind: res[0] as 'missing' | 'invalid' | 'gone' | 'full' | 'blocked' | 'waiting' };
+    return { kind: res[0] as 'missing' | 'invalid' | 'gone' | 'blocked' | 'waiting' };
   }
 
   /** Stop waiting in a room; `close` deletes the room for both people. Returns the room id, if any. */

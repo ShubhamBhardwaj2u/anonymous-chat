@@ -492,6 +492,17 @@ export class ChatService {
       socket.emit('room', info);
       return this.onMatched(data.sid, res.partner, [], true);
     }
+    if (res.kind === 'full') {
+      // One of the two people, back in a new tab (e.g. tapped the link again after the connection
+      // dropped): hand them a resume token for their own seat instead of turning them away.
+      const chat = res.chatId ? await this.store.getChat(res.chatId) : null;
+      const mine = chat && (chat.devA === data.dev ? chat.a : chat.devB === data.dev ? chat.b : null);
+      if (mine) {
+        metrics.rooms.inc({ event: 'rejoin' });
+        return void socket.emit('room_error', { code: 'rejoin', token: signResume(mine, data.dev, this.cfg.SESSION_SECRET) });
+      }
+      return void socket.emit('room_error', { code: 'full' });
+    }
     if (res.kind === 'bad_pin') {
       metrics.rooms.inc({ event: 'bad_pin' });
       return void socket.emit('room_error', { code: 'bad_pin', triesLeft: res.triesLeft });

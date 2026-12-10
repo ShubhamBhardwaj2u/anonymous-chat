@@ -186,7 +186,7 @@ return {'idle', wasSearching, s[6] or '0'}
  * The same browser coming back (e.g. after a reload) just takes the waiting spot again.
  * ARGV: prefix, sid, now, roomId, chatId, allowSameDevice, pinHash, pinTries
  * Returns: {'missing'} | {'invalid'} | {'gone'} | {'full'} | {'blocked'} | {'waiting'} | {'matched', partnerSid}
- *   | {'bad_pin', triesLeft} | {'locked', waitingSid} (too many wrong PINs: the room is deleted)
+ *   | {'full', chatId} | {'bad_pin', triesLeft} | {'locked', waitingSid} (too many wrong PINs: the room is deleted)
  */
 export const ROOM_JOIN = `${COMMON}
 local sid = ARGV[2]
@@ -201,7 +201,7 @@ if not me[1] then return {'missing'} end
 if me[1] ~= 'IDLE' then return {'invalid'} end
 local r = redis.call('HMGET', rkey, 'devA', 'waiting', 'chat')
 if not r[1] then return {'gone'} end
-if r[3] and r[3] ~= '' then return {'full'} end
+if r[3] and r[3] ~= '' then return {'full', r[3]} end
 -- The PIN (a keyed hash of it). Too many wrong ones delete the room: guessing can't succeed.
 if redis.call('HGET', rkey, 'pin') ~= ARGV[7] then
   local fails = redis.call('HINCRBY', rkey, 'fails', 1)

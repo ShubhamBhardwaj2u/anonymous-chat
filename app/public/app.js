@@ -536,7 +536,21 @@ function connect() {
     els.messages.replaceChildren(roomCard(room));
   });
 
-  socket.on('room_error', ({ code, triesLeft } = {}) => {
+  socket.on('room_error', ({ code, triesLeft, token } = {}) => {
+    if (code === 'rejoin' && token && phase === 'room') {
+      // We are one of the two people in this chat, back in a new tab: take our seat back.
+      room = null;
+      sessionStorage.removeItem('room');
+      setPhase('idle');
+      seatToken = token;
+      restoring = true;
+      els.messages.replaceChildren();
+      els.status.textContent = 'Reconnecting…';
+      sys('Getting your chat back…', { small: true });
+      socket.disconnect();
+      socket.connect();
+      return;
+    }
     if (code === 'bad_pin' && phase === 'room' && room?.id && !room.mine) {
       // Back to the invite to try again (the room stays open for the person waiting).
       const id = room.id;

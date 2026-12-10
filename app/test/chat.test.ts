@@ -810,6 +810,35 @@ describe('private rooms', () => {
     expect((await a2.seat).chat).toMatchObject({ room: true });
   });
 
+  it('one of the two, back in a new tab after a drop, gets their seat back (a third person does not)', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '5' });
+    const a = await client(port);
+    const r = await createRoom(a);
+    const b = await client(port);
+    await joinRoom(b, r);
+    const away = once(a, 'partner_away');
+    b.close(); // the phone dropped the connection
+    await away;
+    // A new tab of the same browser opens the link again.
+    const tab = await client(port, b.ip, b.device);
+    const err = once<{ code: string; token: string }>(tab, 'room_error');
+    tab.emit('room_join', r);
+    const { code, token } = await err;
+    expect(code).toBe('rejoin');
+    const back = once(a, 'partner_back');
+    const b2 = await client(port, b.ip, b.device, { resume: token });
+    expect((await b2.seat)).toMatchObject({ resumed: true, chat: { room: true } });
+    await back;
+    const got = once(a, 'message');
+    await emitAck(b2, 'message', 'back again');
+    expect((await got).text).toBe('back again');
+    // Someone else with the link and PIN is still turned away.
+    const c = await client(port);
+    const full = once(c, 'room_error');
+    c.emit('room_join', r);
+    expect(await full).toEqual({ code: 'full' });
+  });
+
   it('the link alone is not enough: a wrong PIN is refused, and too many close the room', async () => {
     const { port } = await boot({ ROOM_PIN_TRIES: '4' });
     const a = await client(port);

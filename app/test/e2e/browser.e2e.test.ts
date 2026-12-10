@@ -393,6 +393,31 @@ describe.skipIf(!pw)('in a real browser', () => {
     expect(await host.locator('#skipBtn').innerText()).toMatch(/^Leave/);
   });
 
+  it('private chat: after a drop, opening the link again in a new tab brings the chat back', async () => {
+    await start({ RECONNECT_GRACE_SECONDS: '30' });
+    const host = await stranger();
+    const { link, pin } = await createRoom(host);
+    const friend = await stranger({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
+    await joinRoom(friend, link, pin);
+    await friend.waitForSelector('#input:not([disabled])');
+    await friend.fill('#input', 'before the drop');
+    await friend.click('#sendBtn'); // Enter is a new line on phones
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('before the drop');
+    // The phone throws the tab away; the friend taps the link again (a new tab).
+    const ctx = friend.context();
+    await friend.close();
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('connection dropped');
+    const tab = await ctx.newPage();
+    await joinRoom(tab, link, pin);
+    await expect.poll(() => tab.locator('#messages').innerText()).toContain('Chat restored.');
+    expect(await tab.locator('#messages').innerText()).toContain('before the drop');
+    expect(await tab.locator('#statusText').innerText()).toContain('Private chat');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('They\'re back.');
+    await tab.fill('#input', 'hello again');
+    await tab.click('#sendBtn');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('hello again');
+  });
+
   it('private chat: cancelling the wait turns the link off', async () => {
     await start();
     const host = await stranger();

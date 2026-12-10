@@ -80,6 +80,9 @@ backup, and change the DNS record. Nothing in the app knows which cloud it is on
      joiner is not the creator's device and not blocked by a report, then pairs both atomically into a
      normal chat (the chat hash carries `room=<id>`). Everything after that (messages, reports, drops) is
      the same as a random chat.
+   - **Coming back by the link:** if a full room is joined by the same browser (device) as one of its two people,
+     e.g. a phone opened the link again in a new tab after a drop, the server answers `rejoin` with a resume
+     token for that person's seat, and the tab reconnects through the normal resume path.
    - The room is deleted when that chat ends (`LEAVE`), when the creator cancels (`ROOM_LEAVE`), or after 24h.
    - A private chat is not followed by an automatic random search.
 

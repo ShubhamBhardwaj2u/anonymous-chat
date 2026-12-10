@@ -652,13 +652,22 @@ function searchingText() {
   return interests.length ? `${base} who likes ${interests.join(', ')}…` : `${base}…`;
 }
 
+const GICON = {
+  f: '<circle cx="12" cy="9" r="5"/><path d="M12 14v7M9 18h6"/>',
+  m: '<circle cx="10" cy="14" r="5"/><path d="M14 10l6-6M15 4h5v5"/>',
+  x: '<circle cx="12" cy="12" r="5"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/>',
+  u: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
+};
+
 /** The card at the top of a new chat: who the stranger says they are, their note, shared interests. */
 function introCard({ gender, country, note: theirNote, common }) {
   const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
   const card = mk('div', 'intro');
   card.setAttribute('role', 'group');
   card.setAttribute('aria-label', 'New chat');
-  const avatar = mk('div', `intro-avatar g-${gender || 'u'}`, { f: '👩', m: '👨', x: '🧑' }[gender] || '👤');
+  const avatar = mk('div', `intro-avatar g-${gender || 'u'}`);
+  // Same line icons as the "I am" tiles (static markup, no user text).
+  avatar.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${GICON[gender] || GICON.u}</svg>`;
   avatar.setAttribute('aria-hidden', 'true');
   const body = mk('div', 'intro-body');
   const who = [{ f: 'Woman', m: 'Man', x: 'Other' }[gender], /^[A-Z]{2}$/.test(country) ? `${flag(country)} ${countryName(country)}` : '']

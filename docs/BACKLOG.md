@@ -113,7 +113,7 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
 - UI refresh ✅ (inspired by clean chat apps, our own design).
   - Warm coral theme: `--accent` for big buttons, `--accent-ink` for small text, both contrast-checked. The admin keeps its purple.
   - Start card: I am (icon tiles) → safe-mode switch → Meet (segmented) → collapsed "Interests, country & note" with a summary → Start.
-  - Later: restyle the age-gate and report dialogs the same way; replace the intro-card emoji avatar with the same line icons.
+  - ✅ Compact scale (14.5px base, 11px labels), plans as list rows, dialogs and intro card restyled, line icons in the intro card.
 - P3. **Private rooms** (free; brings new users in by invitation).
   - "Create private room" gives a secret link/code with 128-bit randomness, not guessable.
   - Exactly 2 seats: the room locks once the second person joins. An optional PIN guards against a leaked link.

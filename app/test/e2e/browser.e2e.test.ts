@@ -262,6 +262,26 @@ describe.skipIf(!pw)('in a real browser', () => {
     await expect.poll(() => b.locator('#messages').innerText(), { timeout: 5000 }).toContain('Stranger has disconnected.');
   });
 
+  it('admin on a phone: nothing but the login before signing in, no sideways overflow after', async () => {
+    await start(); // the test config already sets ADMIN_TOKEN
+    const page = await stranger({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await page.goto(`${base}/admin`);
+    expect(await page.locator('#tabs').isVisible()).toBe(false);
+    expect(await page.locator('#logout').isVisible()).toBe(false);
+    await page.fill('#token', ADMIN_TOKEN);
+    await page.click('#login button');
+    await page.waitForSelector('#kpis .tile');
+    expect(await page.locator('#tabs').isVisible()).toBe(true);
+    expect(await page.locator('#logout').isVisible()).toBe(true);
+    for (const tab of ['overview', 'reports', 'appeals', 'bans', 'feedback']) {
+      await page.click(`[data-tab="${tab}"]`);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), tab).toBe(390);
+    }
+    await page.click('#logout');
+    expect(await page.locator('#tabs').isVisible()).toBe(false);
+    expect(await page.locator('#login').isVisible()).toBe(true);
+  });
+
   it('shows feedback errors inside the dialog instead of behind it', async () => {
     await start({ FEEDBACK_PER_DAY_PER_IP: '1' });
     const p = await stranger();

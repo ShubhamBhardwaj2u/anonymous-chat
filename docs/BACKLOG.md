@@ -111,9 +111,13 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
   - We do **not** ask Google for gender or birthday. It would need sensitive scopes, Google app verification and a scary consent screen, and those values are self-entered anyway, so they verify nothing.
   - Accounts live in Redis (AOF on). Move accounts to Postgres before real payments (#51).
 - UI refresh ✅ (inspired by clean chat apps, our own design).
-  - Warm coral theme: `--accent` for big buttons, `--accent-ink` for small text, both contrast-checked. The admin keeps its purple.
+  - Warm coral theme: `--accent` for big buttons, `--accent-ink` for small text, both contrast-checked.
   - Start card: I am (icon tiles) → safe-mode switch → Meet (segmented) → collapsed "Interests, country & note" with a summary → Start.
   - ✅ Compact scale (14.5px base, 11px labels), plans as list rows, dialogs and intro card restyled, line icons in the intro card.
+  - ✅ Admin console restyled with the app's coral theme and a "control room" look.
+    - The look: live status light in the header, monospace figures, small uppercase labels, a dot-grid page and glowing card edges.
+    - Phones: a scrollable tab bar, and the case view opens as a full-screen sheet.
+    - Fixed: the tab menu showed before login; the stat tiles overflowed on phones.
   - ✅ iPhone fixes (found testing on a real phone):
     - Text boxes are 16px on touch screens, so Safari no longer zooms in.
     - The chat fits the area above the keyboard, and the header and newest message stay visible.

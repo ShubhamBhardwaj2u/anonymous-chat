@@ -50,7 +50,7 @@ function idChip(kind, id) {
     className: `id-chip ${kind === 'ip' ? 'ip' : 'device'}`,
     title: `${label} ${id}\nClick to copy`,
     onclick: () => navigator.clipboard?.writeText(id).then(() => toast(`${label} id copied`)),
-  }, el('span', { className: 'id-kind', textContent: kind === 'ip' ? '🌐 IP' : '📱 Device' }), el('code', { textContent: id.slice(0, 8) }));
+  }, el('span', { className: 'id-kind', textContent: kind === 'ip' ? 'IP' : 'DEV' }), el('code', { textContent: id.slice(0, 8) }));
 }
 
 function remaining(until) {
@@ -288,6 +288,7 @@ async function loadOverview() {
 
   // Live
   $('liveOnline').textContent = fmt(o.online);
+  $('sysOnline').textContent = fmt(o.online);
   $('liveQueue').textContent = `${fmt(o.queue.random)} waiting for a match`;
   $('liveUpdated').textContent = `updated ${new Date().toLocaleTimeString()}`;
 
@@ -500,6 +501,7 @@ function logout(message) {
   token = '';
   sessionStorage.removeItem('adminToken');
   $('tabs').hidden = true;
+  document.body.classList.remove('authed');
   document.querySelectorAll('.tab').forEach((t) => t.classList.add('hidden'));
   $('login').classList.remove('hidden');
 }
@@ -512,6 +514,7 @@ async function login() {
     sessionStorage.setItem('adminToken', token);
     $('login').classList.add('hidden');
     $('tabs').hidden = false;
+    document.body.classList.add('authed');
     openTab('overview');
     refreshBadges();
   } catch {
@@ -521,12 +524,17 @@ async function login() {
 
 /** The red counters on the Reports and Appeals tabs. */
 function refreshBadges() {
-  api('/overview').then((o) => { $('appealCount').textContent = o.openAppeals || ''; }).catch(() => {});
+  api('/overview').then((o) => { $('appealCount').textContent = o.openAppeals || ''; $('sysOnline').textContent = fmt(o.online); }).catch(() => {});
   api('/reports').then((r) => { $('reportCount').textContent = r.length || ''; }).catch(() => {});
 }
 
 $('login').addEventListener('submit', (e) => { e.preventDefault(); token = $('token').value.trim(); login(); });
 $('logout').addEventListener('click', logout);
+$('themeBtn').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('theme', JSON.stringify(next)); } catch { /* private mode */ }
+});
 document.querySelectorAll('#tabs [data-tab]').forEach((b) => b.addEventListener('click', () => openTab(b.dataset.tab)));
 setInterval(() => {
   if (!token || document.hidden || $('reportDialog').open) return;

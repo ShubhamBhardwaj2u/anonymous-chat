@@ -41,6 +41,8 @@ interface SocketData {
   /** Explicit messages hidden by the partner's safe mode, in this chat. */
   safeStrikes?: { chat: string; n: number };
   msgTimes: number[];
+  /** Delivery receipts sent recently (a cap, so they cannot be used to flood the partner). */
+  receiptTimes: number[];
   lastTyping: number;
   lastActive: number;
   lastTouch: number;
@@ -50,8 +52,7 @@ interface SocketData {
   ready: Promise<void>;
 }
 
-/** `queued`: accepted, but the partner is away; it is delivered when they come back. */
-type Ack = (res: { ok: boolean; error?: string; ts?: number; queued?: boolean }) => void;
+type Ack = (res: { ok: boolean; error?: string; ts?: number }) => void;
 const noAck: Ack = () => {};
 
 /**
@@ -157,6 +158,7 @@ export class ChatService {
         tags: [],
         recent: [],
         msgTimes: [],
+        receiptTimes: [],
         lastTyping: 0,
         lastActive: Date.now(),
         lastTouch: Date.now(),
@@ -223,6 +225,7 @@ export class ChatService {
     on('leave', () => this.endChat(sidOf(socket), 'skip'));
     on('message', (text: unknown, ack: unknown) => this.onMessage(socket, text, typeof ack === 'function' ? (ack as Ack) : noAck));
     on('typing', (isTyping: unknown) => this.onTyping(socket, isTyping === true));
+    on('delivered', (ts: unknown) => this.onDelivered(socket, ts));
     on('report', (payload: unknown, ack: unknown) =>
       this.onReport(socket, payload, typeof ack === 'function' ? (ack as Ack) : noAck),
     );
@@ -490,9 +493,22 @@ export class ChatService {
     this.io.to(sess.partner).emit('message', { text: verdict.text, ts });
     metrics.messages.inc();
     void this.store.stat('messages');
-    // The sender should see that it is waiting, not that it arrived.
-    if (await this.store.isAway(sess.partner)) return ack({ ok: true, ts, queued: true });
     ack({ ok: true, ts });
+  }
+
+  /**
+   * The browser received a message (live, or replayed after coming back): the sender's ✓ becomes ✓✓.
+   * Only "received", never "read". The message is named by its server timestamp.
+   */
+  private async onDelivered(socket: Socket, ts: unknown): Promise<void> {
+    if (typeof ts !== 'number' || !Number.isFinite(ts)) return;
+    const data = socket.data as SocketData;
+    const now = Date.now();
+    data.receiptTimes = data.receiptTimes.filter((t) => now - t < 10_000);
+    if (data.receiptTimes.length >= 60) return;
+    data.receiptTimes.push(now);
+    const sess = await this.store.getSession(data.sid);
+    if (sess?.state === 'CONNECTED' && sess.partner) this.io.to(sess.partner).emit('delivered', { ts });
   }
 
   private async onTyping(socket: Socket, isTyping: boolean): Promise<void> {

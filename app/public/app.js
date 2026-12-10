@@ -68,6 +68,8 @@ let restoring = false;
 /** Newest message time we already show, and the stranger's messages shown (no duplicates on replay). */
 let lastSeenTs = 0;
 let seenTheirs = new Set();
+/** The stranger's connection dropped and they have not come back yet. */
+let partnerAway = false;
 /** Set when the user confirms a skip: the next 'ended' starts a new search. */
 let autoNext = false;
 /** After a skip, offer "report the stranger you just skipped" on the next screen. */
@@ -100,7 +102,13 @@ function addMessage(text, who, ts = Date.now()) {
   d.textContent = text; // textContent: never interpret stranger input as HTML
   const time = document.createElement('time');
   time.textContent = fmtTime(ts);
+  if (who.startsWith('me')) {
+    const tick = document.createElement('span');
+    tick.className = 'tick';
+    time.append(tick);
+  }
   d.append(time);
+  if (who.startsWith('me')) setTick(d, who.includes('pending') ? 'sending' : 'sent');
   els.messages.append(d);
   scrollDown(who === 'me');
   return d;
@@ -349,6 +357,7 @@ function connect() {
   socket.on('session', onSeat);
   socket.on('partner_away', ({ seconds } = {}) => {
     if (phase !== 'chatting') return;
+    partnerAway = true;
     hideTyping();
     sys(`Stranger's connection dropped. Waiting up to ${Number(seconds) || 60}s for them to come back…`, { small: true });
   });
@@ -356,7 +365,7 @@ function connect() {
     if (phase !== 'chatting') return;
     sys('Stranger is back.', { small: true });
     // What was sent meanwhile has now been handed to them.
-    for (const b of els.messages.querySelectorAll('.msg.queued')) setDelivery(b, '', 'Delivered');
+    partnerAway = false;
   });
   // This chat was picked up by a newer copy of this tab (e.g. a duplicated tab): stop here.
   socket.on('replaced', () => {
@@ -407,6 +416,8 @@ function connect() {
     els.messages.replaceChildren();
     lastSeenTs = at;
     seenTheirs = new Set();
+    partnerAway = false;
+    earlyReceipts.clear();
     canReportPrevious = false;
     autoNext = false;
     setPhase('chatting');
@@ -419,8 +430,15 @@ function connect() {
     if (!matchMedia('(pointer: coarse)').matches) els.input.focus();
   });
 
+  socket.on('delivered', ({ ts } = {}) => {
+    const b = els.messages.querySelector(`.msg.me[data-ts="${Number(ts)}"]`);
+    if (b) setTick(b, 'delivered');
+    else earlyReceipts.add(Number(ts));
+  });
+
   socket.on('message', ({ text, ts }) => {
     hideTyping();
+    socket.emit('delivered', ts);
     if (seenTheirs.has(ts)) return; // already shown by a replay
     seenTheirs.add(ts);
     lastSeenTs = Math.max(lastSeenTs, ts);
@@ -432,7 +450,9 @@ function connect() {
 
   socket.on('ended', ({ by, reason }) => {
     const wasChatting = phase === 'chatting';
-    for (const b of els.messages.querySelectorAll('.msg.queued')) setDelivery(b, 'failed', 'Not delivered: the stranger left');
+    // The stranger dropped and never came back: what they did not receive is marked "!".
+    if (partnerAway) for (const b of els.messages.querySelectorAll('.msg.me[data-tick="sent"]')) setTick(b, 'undelivered');
+    partnerAway = false;
     setPhase('ended');
     canReportPrevious = wasChatting && reason !== 'report';
     if (autoNext && by === 'you' && reason === 'skip') {
@@ -486,17 +506,27 @@ function connect() {
   socket.connect();
 }
 
-/**
- * A sent message's delivery line: 'queued' (the stranger is away; it waits for them),
- * '' (delivered after waiting), or 'failed' (they never came back).
+/*
+ * Ticks on my messages: sending (clock) -> sent ✓ (the server has it) -> delivered ✓✓ (the
+ * stranger's browser received it). Never "read". 'undelivered' (!) = the stranger left before it got there.
  */
-function setDelivery(bubble, state, text) {
-  bubble.classList.remove('queued');
-  if (state) bubble.classList.add(state);
-  let line = bubble.querySelector('.delivery');
-  if (!line) { line = document.createElement('span'); line.className = 'delivery'; bubble.append(line); }
-  line.textContent = text;
+const TICKS = {
+  sending: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.2l2 1.3"/></svg>',
+  sent: '<svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg>',
+  delivered: '<svg viewBox="0 0 20 16"><path d="M1 8.5l3 3 7-7M8.5 10.5l1 1 7-7"/></svg>',
+  undelivered: '<b>!</b>',
+};
+const TICK_LABEL = { sending: 'Sending', sent: 'Sent', delivered: 'Delivered', undelivered: 'Not delivered: the stranger left' };
+function setTick(bubble, state) {
+  const tick = bubble.querySelector('.tick');
+  if (!tick || bubble.dataset.tick === 'delivered') return; // never go back from delivered
+  bubble.dataset.tick = state;
+  tick.innerHTML = TICKS[state]; // static markup only
+  tick.setAttribute('aria-label', TICK_LABEL[state]);
+  tick.title = TICK_LABEL[state];
 }
+/** Receipts that arrive before our own send ack (they can race). */
+const earlyReceipts = new Set();
 
 /** While reconnecting, the chat stays on screen but nothing can be sent. */
 function setReconnecting(on) {
@@ -524,8 +554,11 @@ function onSeat({ token, resumed, chat } = {}) {
     setPhase('chatting');
     setReconnecting(false);
     for (const l of chat.lines || []) {
-      if (l.mine) { if (wasRestoring) addMessage(l.text, 'me', l.ts); }
-      else if (!seenTheirs.has(l.ts)) { seenTheirs.add(l.ts); addMessage(l.text, 'them', l.ts); }
+      if (l.mine) { if (wasRestoring) addMessage(l.text, 'me', l.ts).dataset.ts = String(l.ts); }
+      else {
+        socket.emit('delivered', l.ts);
+        if (!seenTheirs.has(l.ts)) { seenTheirs.add(l.ts); addMessage(l.text, 'them', l.ts); }
+      }
       lastSeenTs = Math.max(lastSeenTs, l.ts);
     }
     sys(wasRestoring ? 'Chat restored.' : 'Reconnected.', { small: true });
@@ -612,10 +645,12 @@ function sendMessage() {
     if (!err && res?.ok) {
       bubble.classList.remove('pending');
       lastSeenTs = Math.max(lastSeenTs, res.ts || 0);
-      if (res.queued) setDelivery(bubble, 'queued', 'Waits for stranger…');
+      bubble.dataset.ts = String(res.ts);
+      setTick(bubble, earlyReceipts.delete(res.ts) ? 'delivered' : 'sent');
       return;
     }
     bubble.classList.remove('pending');
+    bubble.querySelector('.tick')?.remove();
     bubble.classList.add('failed');
     const r = document.createElement('span');
     r.className = 'fail-reason';

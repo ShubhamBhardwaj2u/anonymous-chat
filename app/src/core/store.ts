@@ -185,11 +185,6 @@ export class Store {
     await this.redis.hset(this.k('sess', sid), 'gender', p.gender, 'country', p.country, 'want', p.want, 'only', p.only ? '1' : '', 'safe', p.safe ? '1' : '');
   }
 
-  /** The seat's connection dropped and it may still come back (see RECONNECT_GRACE_SECONDS). */
-  async isAway(sid: string): Promise<boolean> {
-    return Number((await this.redis.hget(this.k('sess', sid), 'away')) || 0) > 0;
-  }
-
   async isSafe(sid: string): Promise<boolean> {
     return (await this.redis.hget(this.k('sess', sid), 'safe')) === '1';
   }

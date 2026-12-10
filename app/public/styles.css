@@ -436,7 +436,11 @@ body { font-size: 14.5px; }
 body.in-chat { min-height: 0; height: var(--vvh, 100dvh); overflow: hidden; }
 body.in-chat .chat { height: auto; flex: 1; }
 
-/* A message waiting for a stranger whose connection dropped: faded, with a small delivery line. */
-.msg.queued { opacity: .55; }
-.msg .delivery { display: block; font-size: 11px; opacity: .85; margin-top: 2px; text-align: right; }
-.msg.failed .delivery { opacity: 1; }
+/* Ticks on my messages, inside the time line: clock (sending), ✓ (sent), ✓✓ (delivered), ! (never arrived). */
+.msg .tick { display: inline-flex; align-items: center; margin-left: 4px; vertical-align: -2px; }
+.msg .tick svg { height: 12px; width: auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.msg[data-tick="sending"] .tick { opacity: .7; }
+.msg[data-tick="delivered"] .tick { opacity: 1; }
+.msg[data-tick="undelivered"] { opacity: .75; }
+.msg .tick b { display: inline-grid; place-items: center; width: 13px; height: 13px; border-radius: 50%;
+  background: #fff; color: var(--danger); font-size: 10px; font-weight: 800; line-height: 1; }

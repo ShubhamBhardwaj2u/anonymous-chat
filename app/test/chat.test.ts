@@ -428,6 +428,24 @@ describe('matching and messaging', () => {
     expect(m.interests).toEqual([]);
   });
 
+  it('passes delivery receipts to the sender (received, never read), and caps them', async () => {
+    const { port } = await boot();
+    const { a, b } = await pair(port);
+    const got = once(b, 'message');
+    const { ts } = await emitAck(a, 'message', 'hi');
+    expect((await got).ts).toBe(ts);
+    const receipt = once(a, 'delivered');
+    b.emit('delivered', ts);
+    expect(await receipt).toEqual({ ts });
+    // Junk is ignored, and a flood is cut off.
+    b.emit('delivered', 'nope');
+    let n = 0;
+    a.on('delivered', () => n++);
+    for (let i = 0; i < 100; i++) b.emit('delivered', i);
+    await sleep(500);
+    expect(n).toBe(59); // 60 per 10 s, and the real receipt above was the first
+  });
+
   it('tells the partner when someone skips or disconnects', async () => {
     // With no grace period, a dropped connection ends the chat at once (see "coming back" below).
     const { port } = await boot({ RECONNECT_GRACE_SECONDS: '0' });
@@ -499,8 +517,8 @@ describe('coming back after a dropped connection', () => {
     const away = once(b, 'partner_away');
     a.close();
     expect(await away).toEqual({ seconds: 2 });
-    // The stranger keeps typing while a is gone: accepted as waiting, delivered on return.
-    expect(await emitAck(b, 'message', 'are you there?')).toMatchObject({ ok: true, queued: true });
+    // The stranger keeps typing while a is gone: delivered on return.
+    expect((await emitAck(b, 'message', 'are you there?')).ok).toBe(true);
 
     const back = once(b, 'partner_back');
     const a2 = await client(port, a.ip, a.device, { resume: token, since });
@@ -514,9 +532,7 @@ describe('coming back after a dropped connection', () => {
     expect((await emitAck(a2, 'message', 'back now')).ok).toBe(true);
     expect((await toB).text).toBe('back now');
     const toA = once(a2, 'message');
-    const ack = await emitAck(b, 'message', 'welcome back');
-    expect(ack.ok).toBe(true);
-    expect(ack.queued).toBeUndefined(); // a is back: a normal delivery again
+    b.emit('message', 'welcome back');
     expect((await toA).text).toBe('welcome back');
     // The old connection's grace timer must not end the chat later.
     await noEvent(b, 'ended', 2500);

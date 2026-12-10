@@ -111,6 +111,8 @@ describe.skipIf(!pw)('in a real browser', () => {
     expect(await a.locator('#testBadge').isVisible()).toBe(false);
     await say(a, 'hello from a');
     await expect.poll(() => b.locator('#messages').innerText()).toContain('hello from a');
+    // ✓✓ once b's browser has it
+    await expect.poll(() => a.locator('.msg.me', { hasText: 'hello from a' }).getAttribute('data-tick')).toBe('delivered');
     await b.click('#skipBtn');
     await b.click('#skipBtn').catch(() => {});
     await expect.poll(() => b.locator('#messages').innerText()).toContain('Report them');
@@ -205,16 +207,14 @@ describe.skipIf(!pw)('in a real browser', () => {
     for (const sock of server.io.sockets.sockets.values()) if ((sock.data as { dev?: string }).dev === dev) sock.conn.close();
     await expect.poll(() => b.locator('#messages').innerText()).toContain("Stranger's connection dropped");
     await say(b, 'sent while you were away');
-    // The sender sees it is waiting, not that it arrived...
+    // The sender sees one tick (sent), not two (delivered)...
     const waiting = b.locator('.msg.me', { hasText: 'sent while you were away' });
-    await expect.poll(() => waiting.getAttribute('class')).toContain('queued');
-    expect(await waiting.innerText()).toContain('Waits for stranger');
+    await expect.poll(() => waiting.getAttribute('data-tick')).toBe('sent');
     await expect.poll(() => a.locator('#messages').innerText(), { timeout: 10000 }).toContain('sent while you were away');
     await expect.poll(() => a.locator('#messages').innerText()).toContain('Reconnected.');
     await expect.poll(() => b.locator('#messages').innerText()).toContain('Stranger is back.');
-    // ...and that it was delivered once they came back.
-    expect(await waiting.getAttribute('class')).not.toContain('queued');
-    expect(await waiting.innerText()).toContain('Delivered');
+    // ...and two once they came back and received it.
+    await expect.poll(() => waiting.getAttribute('data-tick')).toBe('delivered');
     expect(await a.locator('#messages').innerText()).not.toContain('Chat ended');
     // Same chat, still working both ways, and nothing shown twice.
     await say(a, 'after');
@@ -250,10 +250,9 @@ describe.skipIf(!pw)('in a real browser', () => {
     await expect.poll(() => b.locator('#messages').innerText()).toContain("Stranger's connection dropped");
     await say(b, 'hello?');
     const msg = b.locator('.msg.me', { hasText: 'hello?' });
-    await expect.poll(() => msg.getAttribute('class')).toContain('queued');
+    await expect.poll(() => msg.getAttribute('data-tick')).toBe('sent');
     await expect.poll(() => b.locator('#messages').innerText(), { timeout: 5000 }).toContain('Stranger has disconnected.');
-    expect(await msg.getAttribute('class')).toContain('failed');
-    expect(await msg.innerText()).toContain('Not delivered');
+    expect(await msg.getAttribute('data-tick')).toBe('undelivered');
   });
 
   it('on a computer, closing the tab ends the chat at once', async () => {

@@ -15,7 +15,8 @@ token_file=.devcontainer/admin-token.txt
 if healthy; then
   echo "App already running on port 3000."
 else
-  [ -d app/dist ] || (cd app && npm run build)
+  # Always rebuild: after syncing new code, the old build must not keep running.
+  (cd app && npm run build >/tmp/build.log 2>&1) || { echo "Build failed; see /tmp/build.log" >&2; tail -20 /tmp/build.log >&2; }
   # setsid -f: start in its own session, so Codespaces doesn't stop it when this script ends.
   (cd app && ADMIN_TOKEN="$(cat "$root/$token_file")" setsid -f node dist/index.js > /tmp/app.log 2>&1 < /dev/null)
   for _ in $(seq 1 30); do healthy && break; sleep 1; done

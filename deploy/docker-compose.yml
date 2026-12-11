@@ -12,7 +12,7 @@ x-logging: &logging
 
 services:
   caddy:
-    image: caddy:2.10-alpine
+    image: caddy:2.11-alpine
     restart: unless-stopped
     ports:
       - "80:80"
@@ -51,7 +51,7 @@ services:
     logging: *logging
 
   redis:
-    image: redis:7.4-alpine
+    image: redis:8.0-alpine
     restart: unless-stopped
     command:
       - redis-server
@@ -78,7 +78,7 @@ services:
 
   # ------------------------------------------------------------ monitoring
   prometheus:
-    image: prom/prometheus:v3.5.0
+    image: prom/prometheus:v3.16.0
     profiles: [monitoring]
     restart: unless-stopped
     command:
@@ -92,7 +92,7 @@ services:
     logging: *logging
 
   grafana:
-    image: grafana/grafana-oss:12.1.0
+    image: grafana/grafana-oss:13.0.2
     profiles: [monitoring]
     restart: unless-stopped
     # Only reachable through an SSH tunnel: ssh -L 3001:localhost:3001 <vm>
@@ -108,7 +108,7 @@ services:
     logging: *logging
 
   node-exporter:
-    image: prom/node-exporter:v1.9.1
+    image: prom/node-exporter:v1.13.1
     profiles: [monitoring]
     restart: unless-stopped
     pid: host
@@ -117,7 +117,7 @@ services:
     logging: *logging
 
   redis-exporter:
-    image: oliver006/redis_exporter:v1.74.0
+    image: oliver006/redis_exporter:v1.99.0
     profiles: [monitoring]
     restart: unless-stopped
     environment:

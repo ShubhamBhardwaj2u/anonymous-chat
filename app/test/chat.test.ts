@@ -882,8 +882,8 @@ describe('private rooms', () => {
     expect(JSON.stringify(stored)).not.toContain(room.pin);
   });
 
-  it('limits how many rooms one browser makes in a day, and how often it tries to join', async () => {
-    const { port } = await boot({ ROOMS_PER_DAY_PER_DEVICE: '1', ROOM_JOINS_PER_HOUR_PER_DEVICE: '2' });
+  it('limits how many rooms one browser makes in a day, and how many wrong PINs it tries', async () => {
+    const { port } = await boot({ ROOMS_PER_DAY_PER_DEVICE: '1', ROOM_BAD_PINS_PER_HOUR_PER_DEVICE: '2' });
     const a = await client(port);
     const room = await createRoom(a);
     const err = once(a, 'room_error');
@@ -898,6 +898,50 @@ describe('private rooms', () => {
     const slow = once(b, 'room_error');
     b.emit('room_join', room);
     expect(await slow).toEqual({ code: 'slow_down' });
+  });
+
+  it('the creator coming back many times (phone reconnects) never hits a limit', async () => {
+    const { port } = await boot({ ROOM_BAD_PINS_PER_HOUR_PER_DEVICE: '2' });
+    const a = await client(port);
+    const room = await createRoom(a);
+    for (let i = 0; i < 25; i++) {
+      const back = once(a, 'room');
+      a.emit('room_join', room);
+      expect(await back).toEqual({ id: room.id });
+    }
+    const b = await client(port);
+    const m = once(a, 'matched');
+    await joinRoom(b, room);
+    await m;
+  });
+
+  it('a friend joining goes straight into the chat (no waiting screen first)', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const room = await createRoom(a);
+    const b = await client(port);
+    let sawRoom = false;
+    b.on('room', () => { sawRoom = true; });
+    await joinRoom(b, room);
+    await sleep(100);
+    expect(sawRoom).toBe(false);
+  });
+
+  it('a ban closes the private chat link the banned person was waiting on', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const room = await createRoom(a);
+    const res = await fetch(`http://127.0.0.1:${port}/api/admin/bans`, {
+      method: 'POST',
+      headers: { ...ADMIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'device', id: deviceId(a.device), minutes: 60, reason: 'test' }),
+    });
+    expect(res.ok).toBe(true);
+    await sleep(100);
+    const b = await client(port);
+    const gone = once(b, 'room_error');
+    b.emit('room_join', room);
+    expect(await gone).toEqual({ code: 'gone' });
   });
 });
 
@@ -975,15 +1019,26 @@ describe('safety', () => {
     expect((await getSession(port, offenderIp)).pass).toBeTruthy();
   });
 
-  it('severe reports also put a short ban on the IP', async () => {
+  it('severe reports from a person also put a short ban on the IP', async () => {
+    const s = await boot();
+    const { a, b } = await pair(s.port);
+    expect((await emitAck(b, 'report', { reason: 'illegal' })).ok).toBe(true);
+    await sleep(150);
+    const bans = await (await fetch(`http://127.0.0.1:${s.port}/api/admin/bans`, { headers: ADMIN })).json();
+    expect(bans.map((x: { kind: string }) => x.kind).sort()).toEqual(['device', 'ip']);
+    await expect(getSession(s.port, a.ip)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('automatic flags ban only the browser, never the shared IP (no one can get a carrier IP blocked)', async () => {
     const s = await boot();
     s.filter.setBlockedTerms(['!forbiddenword']);
     const { a } = await pair(s.port);
     await emitAck(a, 'message', 'forbiddenword');
+    const p2 = await pair(s.port);
+    await emitAck(p2.a, 'message', 'i am 15');
     await sleep(150);
     const bans = await (await fetch(`http://127.0.0.1:${s.port}/api/admin/bans`, { headers: ADMIN })).json();
-    expect(bans.map((b: { kind: string }) => b.kind).sort()).toEqual(['device', 'ip']);
-    await expect(getSession(s.port, a.ip)).rejects.toMatchObject({ status: 403 });
+    expect(bans.map((x: { kind: string }) => x.kind)).toEqual(['device', 'device']);
   });
 
   it('does not close a chat while one side is only reading', async () => {
@@ -1008,7 +1063,7 @@ describe('safety', () => {
     await ended;
     await sleep(100);
     const reports = await (await fetch(`http://127.0.0.1:${s.port}/api/admin/reports`, { headers: ADMIN })).json();
-    expect(reports[0]).toMatchObject({ source: 'filter', priority: 'high', reason: 'illegal', autoAction: 'device cooldown 60m + IP 60m' });
+    expect(reports[0]).toMatchObject({ source: 'filter', priority: 'high', reason: 'illegal', autoAction: 'device cooldown 60m' /* no IP ban for automatic flags */ });
 
     // non-severe terms are filed as spam without a cooldown
     const p2 = await pair(s.port);

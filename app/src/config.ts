@@ -87,8 +87,11 @@ const schema = z.object({
   ROOMS_PER_DAY_PER_DEVICE: z.coerce.number().int().positive().default(10),
   /** Wrong PINs that close a private room for good. */
   ROOM_PIN_TRIES: z.coerce.number().int().positive().default(5),
-  /** Attempts to join private rooms per browser per hour (right or wrong PIN). */
-  ROOM_JOINS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(20),
+  /**
+   * Wrong PINs one browser may enter per hour, across all private rooms. Only wrong PINs count: a creator
+   * whose phone reconnects many times while waiting must not run into a limit.
+   */
+  ROOM_BAD_PINS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(10),
   SEARCHES_PER_MINUTE_PER_IP: z.coerce.number().int().positive().default(600),
   REPORTS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(5),
   REPORTS_PER_HOUR_PER_IP: z.coerce.number().int().positive().default(60),

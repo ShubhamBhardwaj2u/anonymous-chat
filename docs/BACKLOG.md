@@ -144,7 +144,7 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
     - Same 18+ gate, bans, message filters and Report button as random chat. A report ends the chat, which closes the room.
     - Reports from private chats are high priority and tagged "private chat" in the admin console.
     - A browser reported in the last 24h can't open private chats (random chat still works).
-    - Limits per browser: 3 rooms an hour, 10 a day, 20 join attempts an hour.
+    - Limits per browser: 3 rooms an hour, 10 a day, 10 wrong PINs an hour (right PINs and reconnects never count).
     - Every private chat screen says the same rules apply and illegal activity is reported. The Terms and Guidelines say so too.
     - Not done, on purpose: reading or storing private messages. That would break "messages are never stored" and is not required by law. See #64 for the legal duties.
   - No random chat starts after a private one ("Leave" and "Home" instead of "Skip" and "New").
@@ -156,6 +156,16 @@ Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
     - After a dropped connection, opening the link again (a new tab) said "already has two people". Now the same browser gets its seat back (a resume token); anyone else is still refused.
     - "Creating your private chat…" could hang forever (0 online) after the phone was in the background: the connection was dead but looked open, so the request was lost. Now an unanswered search or room request reconnects and is sent again after 8s, and coming back to the page checks the connection (`alive`). Applies to random chat too.
     - Private-chat wording: no "stranger" or "won't be matched again" texts, and different messages for the PIN guesser and the person waiting.
+- ✅ **Full review (2026-12-11), fixed:**
+  - Wrong-PIN limit counted the creator's own reconnects (their waiting room broke after ~20). Only wrong PINs count now.
+  - Automatic flags (blocked words, a stated age under 18) also banned the sender's IP: one troll could block a whole mobile carrier IP. Now browser only; IP bans only for reports by a person.
+  - A ban left the banned person's private room open, so a friend could join a dead chat. A ban now closes it.
+  - The waiting card flashed for a moment when a friend joined.
+  - A server update during a private chat started a random chat. "Continued in another tab" in a private chat offered a random chat.
+  - The ban screen always said "reported by other users"; an under-18 block now says the site is 18+ only. A blocked-word message said "You left the chat".
+  - A tab left for 12+ hours lost its chat or waiting room on reload (expired pass); it is renewed quietly now.
+  - Docs and code comments brought up to date (session and room fields).
+  - Admin showed automatic reports as "Reporter: 'Automatic: …'"; they now read "Detected: …".
 - ✅ **Child safety in messages:** a message where the sender says they are under 18 is not delivered, ends the chat and files a high-priority `underage` report (CLAUDE.md rule; before, only notes were checked).
 - P4. **Friends** (paid to send a request; free to accept).
   - After a chat, either person can send "Add as friend". It needs both to accept, never one-sided.

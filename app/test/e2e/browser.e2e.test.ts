@@ -446,6 +446,58 @@ describe.skipIf(!pw)('in a real browser', () => {
     expect(dropped.has('search')).toBe(true);
   }, 60_000);
 
+  it('private chat: a server update ends it without starting a random chat', async () => {
+    const s = await start();
+    const host = await stranger();
+    const { link, pin } = await createRoom(host);
+    const friend = await stranger();
+    await joinRoom(friend, link, pin);
+    await host.waitForSelector('#input:not([disabled])');
+    await s.chat.drain();
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('this private chat ended');
+    await host.waitForTimeout(500);
+    expect(await host.locator('#statusText').innerText()).toBe('Chat ended');
+    expect(await host.locator('#skipBtn').innerText()).toMatch(/^Home/);
+  });
+
+  it('someone saying they are under 18 is stopped, told the site is 18+, and the other side is not shown it', async () => {
+    await start();
+    const { a, b } = await pairUp();
+    await say(a, 'i am 15');
+    await a.waitForSelector('#banned:not(.hidden)');
+    expect(await a.locator('#banText').innerText()).toContain('adults (18+) only');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('Stranger has disconnected');
+    expect(await b.locator('#messages').innerText()).not.toContain('i am 15');
+    // Moderators see it as detected automatically, not as words from a reporter.
+    const mod = await admin();
+    await mod.click('[data-tab="reports"]');
+    await expect.poll(() => mod.locator('#reports').innerText()).toContain('Detected: stated age under 18');
+    expect(await mod.locator('#reports').innerText()).not.toContain('Reporter: “Automatic');
+  });
+
+  it('a message with a blocked word ends the chat and says why (not "you left")', async () => {
+    const s = await start();
+    s.filter.setBlockedTerms(['spammy\\.site']);
+    const { a } = await pairUp();
+    await say(a, 'visit spammy.site');
+    await expect.poll(() => a.locator('#messages').innerText()).toContain('Your message broke the rules, so the chat ended.');
+    expect(await a.locator('#messages').innerText()).not.toContain('You left the chat');
+  });
+
+  it('private chat: a tab left for many hours (expired pass) still gets its waiting room back', async () => {
+    await start();
+    const host = await stranger();
+    const { pin } = await createRoom(host);
+    await host.evaluate(() => {
+      const p = JSON.parse(sessionStorage.getItem('pass') || '{}');
+      sessionStorage.setItem('pass', JSON.stringify({ ...p, exp: Date.now() - 1000 }));
+    });
+    await host.reload();
+    await host.waitForSelector('.room-pin-code');
+    expect((await host.locator('.room-pin-code').innerText()).replace(/\s/g, '')).toBe(pin);
+    expect(await host.locator('#ageModal[open]').count()).toBe(0);
+  });
+
   it('private chat: cancelling the wait turns the link off', async () => {
     await start();
     const host = await stranger();

@@ -390,7 +390,9 @@ function connect() {
     seatToken = null;
     if (phase === 'chatting') {
       setPhase('ended');
-      sys('This chat continued in another tab.', { actions: [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }] });
+      sys('This chat continued in another tab.', {
+        actions: [inRoomChat ? { label: 'Back to home', cls: 'btn btn-primary', onClick: () => goHome() } : { label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }],
+      });
     }
   });
 
@@ -485,7 +487,9 @@ function connect() {
     }
     autoNext = false;
     const text =
-      reason === 'restart' ? 'Server is updating. Reconnecting you…'
+      reason === 'restart' && inRoomChat ? 'The server is updating, so this private chat ended. Create a new link to talk again.'
+      : reason === 'restart' ? 'Server is updating. Reconnecting you…'
+      : reason === 'filter' && by === 'you' ? 'Your message broke the rules, so the chat ended.'
       : reason === 'idle' ? 'Chat closed due to inactivity.'
       : reason === 'report' && inRoomChat ? 'Reported. Thanks for keeping the community safe. This private chat is closed and our moderators will review it.'
       : reason === 'report' ? 'Reported. Thanks for keeping the community safe – you won\'t be matched again.'
@@ -495,7 +499,8 @@ function connect() {
       : by === 'you' ? 'You left the chat.'
       : inRoomChat ? 'The other person left the private chat.'
       : 'Stranger has disconnected.';
-    if (reason === 'restart') { resumeOnReconnect = true; sys(text); return; }
+    // After an update a random chat simply looks for the next stranger; a private chat never turns into one.
+    if (reason === 'restart' && !inRoomChat) { resumeOnReconnect = true; sys(text); return; }
     const actions = inRoomChat
       ? [{ label: 'Back to home', cls: 'btn btn-primary', onClick: () => goHome() }, { label: 'Chat with a stranger', cls: 'btn', onClick: () => search() }]
       : [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }];
@@ -926,9 +931,12 @@ function showBanned(b = {}) {
   setPhase('idle');
   show('banned');
   const until = b.until ? new Date(b.until) : null;
-  els.banText.textContent = until
-    ? `You were reported by other users and can chat again at ${until.toLocaleString()}.`
-    : 'Your access has been permanently restricted for breaking the rules.';
+  const minor = /underage/.test(b.reason || '');
+  els.banText.textContent = minor
+    ? 'This site is for adults (18+) only. Your access is paused while a moderator reviews this.'
+    : until
+      ? `Your access is paused for breaking the rules. You can chat again at ${until.toLocaleString()}.`
+      : 'Your access has been permanently restricted for breaking the rules.';
 }
 
 function openReport(target) {
@@ -1074,6 +1082,11 @@ els.theme.addEventListener('click', () => {
   try { waitingRoom = JSON.parse(sessionStorage.getItem('room')); } catch { /* none */ }
   // The phone reloaded this tab mid-chat: ask for that chat back.
   const seat = sessionStorage.getItem('seat');
+  // A tab left for many hours has an expired pass: renew it quietly (18+ was already confirmed) rather
+  // than losing the chat or the waiting room. With the human check on, the age gate shows as usual.
+  if ((seat || waitingRoom) && !passValid() && store.get('ageConfirmed', false) && !config.turnstileSiteKey) {
+    await requestPass().catch(() => {});
+  }
   if (seat && passValid()) {
     seatToken = seat;
     restoring = true;

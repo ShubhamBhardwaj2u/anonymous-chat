@@ -5,14 +5,16 @@
  *
  * Key layout (P = REDIS_PREFIX):
  *   P sess:<sid>         HASH  state, ip, dev, tags, partner, chat, since, last, searchStart,
- *                              gender, want, only, streak (matching preferences, see SEARCH)
+ *                              gender, want, only, streak (matching preferences, see SEARCH),
+ *                              conn, away (dropped connections), safe, note, country, room (private room it waits in)
  *   P q:all              ZSET  sockets open to random matching (score = enqueue time)
  *   P q:t:<tag>          ZSET  sockets waiting on an interest tag
  *   P blk:<devA>|<devB>  STR   these two devices must not be matched again (after a report)
- *   P chat:<id>          HASH  a, b, ipA, ipB, devA, devB, start, end, last
+ *   P chat:<id>          HASH  a, b, ipA, ipB, devA, devB, start, end, last, room (when from a private room), intros
  *   P tx:<id>            LIST  short rolling transcript, kept only so it can be reported
  *   P lastchat:<sid>     STR   chat id of the socket's previous chat (report-after-skip)
- *   P room:<id>          HASH  private room: devA (creator), waiting (seat waiting in it), chat, created
+ *   P room:<id>          HASH  private room: devA (creator), waiting (seat waiting in it), chat, created,
+ *                              pin (keyed hash of the PIN), fails (wrong PINs so far)
  *
  * Scripts touch keys they compute themselves, so they need a single Redis
  * node (or Redis Cluster with hash tags). That is the right trade-off until

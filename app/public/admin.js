@@ -89,7 +89,8 @@ const caseOpen = (r) => r.status === 'open' || (r.appeals || []).some((a) => a.s
 function caseRow(r, onOpen) {
   const appealed = (r.appeals || []).some((a) => a.status === 'open');
   const lastReported = [...r.transcript].reverse().find((l) => l.by === 'reported');
-  const snippet = r.details ? `Reporter: “${r.details}”` : lastReported ? `Said: “${lastReported.text}”` : 'No messages were exchanged.';
+  // Automatic reports carry what was detected, not words from a person.
+  const snippet = r.details ? (r.source === 'filter' ? `Detected: ${r.details.replace(/^Automatic: /, '')}` : `Reporter: “${r.details}”`) : lastReported ? `Said: “${lastReported.text}”` : 'No messages were exchanged.';
   return el('div', { className: `case-row ${r.priority}` },
     el('div', { className: 'case-main' },
       el('div', { className: 'pills' },
@@ -125,7 +126,7 @@ function reportView(r, actions = null) {
       ? el('div', { className: 'case-warning', textContent: '⚠️ Child-safety / illegal case. If there is sexual content involving a minor: ban permanently, do not dismiss, and follow Runbook 3.5 (preserve evidence, report to the authorities).' })
       : null,
     section('What happened',
-      r.details ? el('p', { className: 'quote', textContent: `Reporter wrote: “${r.details}”` }) : null,
+      r.details ? el('p', { className: 'quote', textContent: r.source === 'filter' ? `Detected automatically: ${r.details.replace(/^Automatic: /, '')}` : `Reporter wrote: “${r.details}”` }) : null,
       r.reportedNote ? el('p', { className: 'quote', textContent: `Reported user's note to strangers: “${r.reportedNote}”` }) : null,
       r.reportedGender || r.reportedCountry ? el('p', { className: 'muted', textContent: `Reported user said they are: ${[{ f: 'woman', m: 'man', x: 'other' }[r.reportedGender], r.reportedCountry].filter(Boolean).join(' · ')}` }) : null,
       transcriptView(r)),

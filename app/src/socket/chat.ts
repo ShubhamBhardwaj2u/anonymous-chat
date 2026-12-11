@@ -465,8 +465,8 @@ export class ChatService {
     const data = socket.data as SocketData;
     const ban = await this.store.activeBan(data.dev, data.ip);
     if (ban) return this.notifyBanned(data.sid, ban);
-    if (!(await this.store.hit('roomjoin:d', data.dev, this.cfg.ROOM_JOINS_PER_HOUR_PER_DEVICE, 3600))) {
-      metrics.rejected.inc({ reason: 'room_join_rate' });
+    if (await this.store.isLimited('badpin:d', data.dev, this.cfg.ROOM_BAD_PINS_PER_HOUR_PER_DEVICE, 3600)) {
+      metrics.rejected.inc({ reason: 'room_pin_rate' });
       return void socket.emit('room_error', { code: 'slow_down' });
     }
     await this.enterRoom(socket, id, typeof pin === 'string' && /^\d{6}$/.test(pin) ? pin : '', safeFlag(raw));
@@ -491,8 +491,7 @@ export class ChatService {
     if (res.kind === 'waiting') return void socket.emit('room', info);
     if (res.kind === 'matched') {
       metrics.rooms.inc({ event: 'chat' });
-      socket.emit('room', info);
-      return this.onMatched(data.sid, res.partner, [], true);
+      return this.onMatched(data.sid, res.partner, [], true); // straight into the chat: no waiting screen
     }
     if (res.kind === 'full') {
       // One of the two people, back in a new tab (e.g. tapped the link again after the connection
@@ -507,6 +506,7 @@ export class ChatService {
     }
     if (res.kind === 'bad_pin') {
       metrics.rooms.inc({ event: 'bad_pin' });
+      await this.store.hit('badpin:d', data.dev, this.cfg.ROOM_BAD_PINS_PER_HOUR_PER_DEVICE, 3600);
       return void socket.emit('room_error', { code: 'bad_pin', triesLeft: res.triesLeft });
     }
     if (res.kind === 'locked') {
@@ -727,7 +727,8 @@ export class ChatService {
 
     // Severe cases also hit the IP (so clearing browser data doesn't help), but only briefly:
     // one IP can be thousands of innocent people on a mobile network.
-    const ipMinutes = minutes > 0 && severe ? Math.min(minutes, this.cfg.IP_BAN_MAX_MINUTES) : 0;
+    // Not for automatic flags: anyone could type a flagged phrase on purpose to get a shared IP blocked.
+    const ipMinutes = minutes > 0 && severe && r.source === 'user' ? Math.min(minutes, this.cfg.IP_BAN_MAX_MINUTES) : 0;
     let autoAction = 'pair blocked 24h';
     if (minutes > 0) autoAction = `device cooldown ${minutes}m${ipMinutes ? ` + IP ${ipMinutes}m` : ''}`;
 
@@ -775,6 +776,7 @@ export class ChatService {
     const room = target.kind === 'device' ? `dev:${target.id}` : `ip:${target.id}`;
     const sockets = await this.io.in(room).fetchSockets();
     for (const s of sockets) {
+      await this.store.leaveRoom(sidOf(s), true); // a private chat link they were waiting on stops working
       await this.endChat(sidOf(s), 'banned');
       this.notifyBanned(sidOf(s), ban);
     }

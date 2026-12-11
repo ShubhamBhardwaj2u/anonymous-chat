@@ -62,8 +62,8 @@ describe.skipIf(!pw)('in a real browser', () => {
   }
 
   /** A stranger: a fresh browser profile (its own device) that has passed the age gate. */
-  async function stranger() {
-    const ctx = await browser.newContext();
+  async function stranger(contextOptions: Record<string, unknown> = {}) {
+    const ctx = await browser.newContext(contextOptions);
     const page = await ctx.newPage();
     page.on('pageerror', (e: Error) => errors.push(e.message));
     page.on('console', (m: { type(): string; text(): string }) => {
@@ -82,8 +82,8 @@ describe.skipIf(!pw)('in a real browser', () => {
       await page.click('#ageContinue');
     }
   }
-  async function pairUp() {
-    const a = await stranger();
+  async function pairUp(aOptions: Record<string, unknown> = {}) {
+    const a = await stranger(aOptions);
     const b = await stranger();
     await startChat(a);
     await startChat(b);
@@ -107,8 +107,12 @@ describe.skipIf(!pw)('in a real browser', () => {
   it('two strangers chat, skip, and are offered to report the previous chat', async () => {
     await start();
     const { a, b } = await pairUp();
+    // The TEST badge only appears on test servers (dev sign-in on), never on a real one.
+    expect(await a.locator('#testBadge').isVisible()).toBe(false);
     await say(a, 'hello from a');
     await expect.poll(() => b.locator('#messages').innerText()).toContain('hello from a');
+    // ✓✓ once b's browser has it
+    await expect.poll(() => a.locator('.msg.me', { hasText: 'hello from a' }).getAttribute('data-tick')).toBe('delivered');
     await b.click('#skipBtn');
     await b.click('#skipBtn').catch(() => {});
     await expect.poll(() => b.locator('#messages').innerText()).toContain('Report them');
@@ -164,6 +168,362 @@ describe.skipIf(!pw)('in a real browser', () => {
     await a.waitForSelector('#input:not([disabled])');
   });
 
+  it('on a phone, typing does not zoom the page and the keyboard does not push the chat off-screen', async () => {
+    await start();
+    // A touch-screen iPhone-sized window (Safari zooms into text boxes smaller than 16px).
+    const phone = { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 };
+    const { a, b } = await pairUp(phone);
+    expect(await a.$eval('#input', (e: Element) => getComputedStyle(e).fontSize)).toBe('16px');
+    expect(await b.$eval('#input', (e: Element) => getComputedStyle(e).fontSize)).not.toBe('16px'); // desktop keeps the compact size
+    expect(await a.locator('.sys.small').first().innerText()).not.toContain('Esc'); // no keyboard shortcuts on a phone
+    for (let i = 1; i <= 12; i++) {
+      await say(b, `line ${i}`);
+      await expect.poll(() => a.locator('#messages').innerText()).toContain(`line ${i}`);
+    }
+    // The keyboard opens: the visible area shrinks to 400px.
+    await a.click('#input');
+    await a.setViewportSize({ width: 390, height: 400 });
+    await a.waitForTimeout(200);
+    const r = await a.evaluate(() => {
+      const box = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+      const last = [...document.querySelectorAll('#messages .msg')].at(-1)!.getBoundingClientRect();
+      return { h: innerHeight, docH: document.documentElement.scrollHeight, docW: document.documentElement.scrollWidth,
+        header: box('.topbar').top, composer: box('.composer').bottom, last: last.bottom, list: box('#messages').bottom };
+    });
+    expect(r.header).toBe(0); // the header is still on screen
+    expect(r.composer).toBeLessThanOrEqual(r.h); // the text box sits right above the keyboard
+    expect(r.docH).toBe(r.h); // nothing to scroll the page with
+    expect(r.docW).toBe(390); // no sideways overflow
+    expect(r.last).toBeLessThanOrEqual(r.list + 1); // the newest message is still visible
+  });
+
+  it('a dropped connection keeps the chat: the stranger waits, missed messages arrive', async () => {
+    const server = await start({ RECONNECT_GRACE_SECONDS: '20' });
+    const { a, b } = await pairUp();
+    await say(a, 'before');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('before');
+    // Cut a's connection at the network level (like a phone freezing the tab). The browser reconnects by itself.
+    const dev = JSON.parse(await a.evaluate(() => localStorage.getItem('device'))).split('.')[0];
+    for (const sock of server.io.sockets.sockets.values()) if ((sock.data as { dev?: string }).dev === dev) sock.conn.close();
+    await expect.poll(() => b.locator('#messages').innerText()).toContain("Stranger's connection dropped");
+    await say(b, 'sent while you were away');
+    // The sender sees one tick (sent), not two (delivered)...
+    const waiting = b.locator('.msg.me', { hasText: 'sent while you were away' });
+    await expect.poll(() => waiting.getAttribute('data-tick')).toBe('sent');
+    await expect.poll(() => a.locator('#messages').innerText(), { timeout: 10000 }).toContain('sent while you were away');
+    await expect.poll(() => a.locator('#messages').innerText()).toContain('Reconnected.');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('Stranger is back.');
+    // ...and two once they came back and received it.
+    await expect.poll(() => waiting.getAttribute('data-tick')).toBe('delivered');
+    expect(await a.locator('#messages').innerText()).not.toContain('Chat ended');
+    // Same chat, still working both ways, and nothing shown twice.
+    await say(a, 'after');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('after');
+    expect(await a.locator('.msg.them', { hasText: 'sent while you were away' }).count()).toBe(1);
+  });
+
+  it('a phone reloading the tab mid-chat gets the chat back', async () => {
+    await start({ RECONNECT_GRACE_SECONDS: '20' });
+    const phone = { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true };
+    const { a, b } = await pairUp(phone);
+    // On a phone, Enter makes a new line: the send button sends.
+    const tapSend = async (text: string) => { await a.fill('#input', text); await a.tap('#sendBtn'); };
+    await tapSend('from the phone');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('from the phone');
+    await say(b, 'from the stranger');
+    await expect.poll(() => a.locator('#messages').innerText()).toContain('from the stranger');
+    await a.reload();
+    await expect.poll(() => a.locator('#messages').innerText(), { timeout: 10000 }).toContain('Chat restored.');
+    const shown = await a.locator('#messages').innerText();
+    expect(shown).toContain('from the phone');
+    expect(shown).toContain('from the stranger');
+    expect(await a.locator('#chat').isVisible()).toBe(true);
+    await tapSend('still here');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('still here');
+  });
+
+  it('messages waiting for a stranger who never comes back are marked not delivered', async () => {
+    await start({ RECONNECT_GRACE_SECONDS: '1' });
+    // a is a phone whose tab is killed while frozen: no goodbye is sent.
+    const { a, b } = await pairUp({ viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });
+    await a.close();
+    await expect.poll(() => b.locator('#messages').innerText()).toContain("Stranger's connection dropped");
+    await say(b, 'hello?');
+    const msg = b.locator('.msg.me', { hasText: 'hello?' });
+    await expect.poll(() => msg.getAttribute('data-tick')).toBe('sent');
+    await expect.poll(() => b.locator('#messages').innerText(), { timeout: 5000 }).toContain('Stranger has disconnected.');
+    expect(await msg.getAttribute('data-tick')).toBe('undelivered');
+  });
+
+  it('on a computer, closing the tab ends the chat at once', async () => {
+    await start({ RECONNECT_GRACE_SECONDS: '20' });
+    const { a, b } = await pairUp();
+    await a.close({ runBeforeUnload: true });
+    await expect.poll(() => b.locator('#messages').innerText(), { timeout: 5000 }).toContain('Stranger has disconnected.');
+  });
+
+  it('admin on a phone: nothing but the login before signing in, no sideways overflow after', async () => {
+    await start(); // the test config already sets ADMIN_TOKEN
+    const page = await stranger({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await page.goto(`${base}/admin`);
+    expect(await page.locator('#tabs').isVisible()).toBe(false);
+    expect(await page.locator('#logout').isVisible()).toBe(false);
+    await page.fill('#token', ADMIN_TOKEN);
+    await page.click('#login button');
+    await page.waitForSelector('#kpis .tile');
+    expect(await page.locator('#tabs').isVisible()).toBe(true);
+    expect(await page.locator('#logout').isVisible()).toBe(true);
+    for (const tab of ['overview', 'reports', 'appeals', 'bans', 'feedback']) {
+      await page.click(`[data-tab="${tab}"]`);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), tab).toBe(390);
+    }
+    await page.click('#logout');
+    expect(await page.locator('#tabs').isVisible()).toBe(false);
+    expect(await page.locator('#login').isVisible()).toBe(true);
+  });
+
+  async function passAgeGate(page: Page) {
+    if (await page.locator('#ageModal[open]').count()) {
+      await page.check('#ageCheck');
+      await page.click('#ageContinue');
+    }
+  }
+  /** Makes a private chat; returns its link and PIN as the creator sees them. */
+  async function createRoom(page: Page): Promise<{ link: string; pin: string }> {
+    await page.click('#roomBtn');
+    await passAgeGate(page);
+    await page.waitForSelector('.room-link');
+    const pin = (await page.locator('.room-pin-code').innerText()).replace(/\s/g, '');
+    expect(pin).toMatch(/^\d{6}$/);
+    return { link: (await page.locator('.room-link').inputValue()).replace(/^https?:\/\/[^/]+/, base), pin };
+  }
+  /** Opens the link, types the PIN and joins. */
+  async function joinRoom(page: Page, link: string, pin: string) {
+    await page.goto(link);
+    await page.waitForSelector('#roomJoinBtn');
+    expect(await page.locator('#roomJoinBtn').isDisabled()).toBe(true); // no PIN yet
+    await page.fill('#roomPin', pin);
+    await page.click('#roomJoinBtn');
+    await passAgeGate(page);
+  }
+
+  it('private chat: share a link, the friend joins, they chat, the link then stops working', async () => {
+    await start();
+    const host = await stranger();
+    const { link, pin } = await createRoom(host);
+    expect(link).toMatch(/\/#room=[A-Za-z0-9_-]{22}$/);
+    expect(link).not.toContain(pin); // the PIN travels separately
+    expect(await host.locator('#statusText').innerText()).toContain('Private chat');
+
+    const friend = await stranger();
+    // The link alone is not enough: a wrong PIN is refused and the friend can try again.
+    await joinRoom(friend, link, pin === '000000' ? '111111' : '000000');
+    expect(friend.url()).not.toContain('room='); // the secret is taken out of the address bar
+    await expect.poll(() => friend.locator('#roomPinError').innerText()).toBe('Wrong PIN. 4 tries left.');
+    await friend.fill('#roomPin', pin);
+    await friend.click('#roomJoinBtn');
+    await host.waitForSelector('#input:not([disabled])');
+    await friend.waitForSelector('#input:not([disabled])');
+    expect(await host.locator('.intro-kicker').innerText()).toMatch(/private chat with/i);
+    expect(await host.locator('#skipBtn').innerText()).toMatch(/^Leave/);
+    await say(friend, 'it is me');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('it is me');
+
+    // Leaving a private chat ends it: no random search starts.
+    await friend.click('#skipBtn');
+    await friend.click('#skipBtn');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('The other person left the private chat.');
+    await expect.poll(() => friend.locator('#statusText').innerText()).toBe('Chat ended');
+    expect(await host.locator('button', { hasText: 'Back to home' }).count()).toBe(1);
+    expect(await host.locator('#skipBtn').innerText()).toMatch(/^Home/); // no random chat after a private one
+
+    // A fresh tab that loads the link directly (not a hash change in an open tab).
+    const late = await (await stranger()).context().newPage();
+    late.on('pageerror', (e: Error) => errors.push(e.message));
+    await joinRoom(late, link, pin);
+    await expect.poll(() => late.locator('#messages').innerText()).toContain('has ended or expired');
+  });
+
+  it('private chat: too many wrong PINs close it, and each side is told what happened', async () => {
+    await start({ ROOM_PIN_TRIES: '2' });
+    const host = await stranger();
+    const { link, pin } = await createRoom(host);
+    const wrong = pin === '000000' ? '111111' : '000000';
+    const guesser = await stranger();
+    await joinRoom(guesser, link, wrong);
+    await expect.poll(() => guesser.locator('#roomPinError').innerText()).toBe('Wrong PIN. 1 try left.');
+    await guesser.fill('#roomPin', wrong);
+    await guesser.click('#roomJoinBtn');
+    await expect.poll(() => guesser.locator('#messages').innerText()).toContain('Too many wrong PINs');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('Someone tried the wrong PIN too many times');
+    // Nothing here leads into a random chat by surprise.
+    for (const p of [host, guesser]) expect(await p.locator('#skipBtn').innerText()).toMatch(/^Home/);
+  });
+
+  it('private chat: a report there says the private chat is closed (not "matched again")', async () => {
+    await start();
+    const host = await stranger();
+    const { link, pin } = await createRoom(host);
+    const friend = await stranger();
+    await joinRoom(friend, link, pin);
+    await host.waitForSelector('#input:not([disabled])');
+    await host.click('#reportBtn');
+    await host.locator('#reportForm input[value="spam"]').check();
+    await host.click('#reportForm button[type="submit"]');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('This private chat is closed');
+    expect(await host.locator('#messages').innerText()).not.toContain('matched again');
+  });
+
+  it('private chat: safe mode hides explicit messages, and a reload keeps the chat private', async () => {
+    await start({ RECONNECT_GRACE_SECONDS: '30' });
+    const host = await stranger({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
+    await host.click('#genderSeg label:nth-child(1)'); // a woman: safe mode is on by default
+    const { link, pin } = await createRoom(host);
+    const friend = await stranger();
+    await joinRoom(friend, link, pin);
+    await host.waitForSelector('#input:not([disabled])');
+    await say(friend, 'chut kesi hai');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('Safe mode hid an explicit message');
+    expect(await host.locator('#messages').innerText()).not.toContain('chut');
+
+    await host.reload();
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('Chat restored.');
+    expect(await host.locator('.intro-kicker').innerText()).toMatch(/private chat with/i);
+    expect(await host.locator('#statusText').innerText()).toContain('Private chat');
+    expect(await host.locator('#skipBtn').innerText()).toMatch(/^Leave/);
+  });
+
+  it('private chat: after a drop, opening the link again in a new tab brings the chat back', async () => {
+    await start({ RECONNECT_GRACE_SECONDS: '30' });
+    const host = await stranger();
+    const { link, pin } = await createRoom(host);
+    const friend = await stranger({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
+    await joinRoom(friend, link, pin);
+    await friend.waitForSelector('#input:not([disabled])');
+    await friend.fill('#input', 'before the drop');
+    await friend.click('#sendBtn'); // Enter is a new line on phones
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('before the drop');
+    // The phone throws the tab away; the friend taps the link again (a new tab).
+    const ctx = friend.context();
+    await friend.close();
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('connection dropped');
+    const tab = await ctx.newPage();
+    await joinRoom(tab, link, pin);
+    await expect.poll(() => tab.locator('#messages').innerText()).toContain('Chat restored.');
+    expect(await tab.locator('#messages').innerText()).toContain('before the drop');
+    expect(await tab.locator('#statusText').innerText()).toContain('Private chat');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('They\'re back.');
+    await tab.fill('#input', 'hello again');
+    await tab.click('#sendBtn');
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('hello again');
+  });
+
+  it('a request lost on a dead connection is sent again (phone back from the background)', async () => {
+    await start();
+    const page = await stranger();
+    // Swallow the first room request and the first search, as a frozen phone connection would.
+    const dropped = new Set<string>();
+    type Ws = { connectToServer(): Ws; onMessage(fn: (m: string | Buffer) => void): void; send(m: string | Buffer): void };
+    await page.routeWebSocket(/socket\.io/, (ws: Ws) => {
+      const server = ws.connectToServer();
+      ws.onMessage((m) => {
+        const text = typeof m === 'string' ? m : '';
+        for (const ev of ['room_create', 'search']) {
+          if (text.includes(`"${ev}"`) && !dropped.has(ev)) { dropped.add(ev); return; }
+        }
+        server.send(m);
+      });
+      server.onMessage((m) => ws.send(m));
+    });
+    await page.reload();
+    await page.click('#roomBtn');
+    await passAgeGate(page);
+    await page.waitForSelector('.room-pin-code', { timeout: 20_000 });
+    expect(dropped.has('room_create')).toBe(true);
+    await page.click('#roomCancelBtn');
+    await page.click('#startBtn');
+    await expect.poll(() => page.locator('#statusText').innerText(), { timeout: 20_000 }).toMatch(/Looking for/);
+    expect(dropped.has('search')).toBe(true);
+  }, 60_000);
+
+  it('private chat: a server update ends it without starting a random chat', async () => {
+    const s = await start();
+    const host = await stranger();
+    const { link, pin } = await createRoom(host);
+    const friend = await stranger();
+    await joinRoom(friend, link, pin);
+    await host.waitForSelector('#input:not([disabled])');
+    await s.chat.drain();
+    await expect.poll(() => host.locator('#messages').innerText()).toContain('this private chat ended');
+    await host.waitForTimeout(500);
+    expect(await host.locator('#statusText').innerText()).toBe('Chat ended');
+    expect(await host.locator('#skipBtn').innerText()).toMatch(/^Home/);
+  });
+
+  it('someone saying they are under 18 is stopped, told the site is 18+, and the other side is not shown it', async () => {
+    await start();
+    const { a, b } = await pairUp();
+    await say(a, 'i am 15');
+    await a.waitForSelector('#banned:not(.hidden)');
+    expect(await a.locator('#banText').innerText()).toContain('adults (18+) only');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('Stranger has disconnected');
+    expect(await b.locator('#messages').innerText()).not.toContain('i am 15');
+    // Moderators see it as detected automatically, not as words from a reporter.
+    const mod = await admin();
+    await mod.click('[data-tab="reports"]');
+    await expect.poll(() => mod.locator('#reports').innerText()).toContain('Detected: stated age under 18');
+    expect(await mod.locator('#reports').innerText()).not.toContain('Reporter: “Automatic');
+  });
+
+  it('a message with a blocked word ends the chat and says why (not "you left")', async () => {
+    const s = await start();
+    s.filter.setBlockedTerms(['spammy\\.site']);
+    const { a } = await pairUp();
+    await say(a, 'visit spammy.site');
+    await expect.poll(() => a.locator('#messages').innerText()).toContain('Your message broke the rules, so the chat ended.');
+    expect(await a.locator('#messages').innerText()).not.toContain('You left the chat');
+  });
+
+  it('private chat: a tab left for many hours (expired pass) still gets its waiting room back', async () => {
+    await start();
+    const host = await stranger();
+    const { pin } = await createRoom(host);
+    await host.evaluate(() => {
+      const p = JSON.parse(sessionStorage.getItem('pass') || '{}');
+      sessionStorage.setItem('pass', JSON.stringify({ ...p, exp: Date.now() - 1000 }));
+    });
+    await host.reload();
+    await host.waitForSelector('.room-pin-code');
+    expect((await host.locator('.room-pin-code').innerText()).replace(/\s/g, '')).toBe(pin);
+    expect(await host.locator('#ageModal[open]').count()).toBe(0);
+  });
+
+  it('private chat: cancelling the wait turns the link off', async () => {
+    await start();
+    const host = await stranger();
+    const { link, pin } = await createRoom(host);
+    await host.click('#roomCancelBtn');
+    await host.waitForSelector('#startBtn');
+    const friend = await stranger();
+    await joinRoom(friend, link, pin);
+    await expect.poll(() => friend.locator('#messages').innerText()).toContain('has ended or expired');
+  });
+
+  it('private chat: the host\'s phone reloads while waiting, and the friend still gets in', async () => {
+    await start();
+    const host = await stranger({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
+    const { link, pin } = await createRoom(host);
+    expect(await host.locator('#composer').isVisible()).toBe(false); // nothing to type while waiting
+    await host.reload();
+    await host.waitForSelector('.room-link');
+    expect(await host.locator('.room-link').inputValue()).toBe(link);
+    expect((await host.locator('.room-pin-code').innerText()).replace(/\s/g, '')).toBe(pin); // still shown after the reload
+    const friend = await stranger();
+    await joinRoom(friend, link, pin);
+    await host.waitForSelector('#input:not([disabled])');
+    await friend.waitForSelector('#input:not([disabled])');
+  });
+
   it('shows feedback errors inside the dialog instead of behind it', async () => {
     await start({ FEEDBACK_PER_DAY_PER_IP: '1' });
     const p = await stranger();
@@ -177,17 +537,22 @@ describe.skipIf(!pw)('in a real browser', () => {
     expect(await p.locator('#feedbackModal[open]').count()).toBe(1);
   });
 
-  it('a note is shown to the stranger; a forbidden note is explained on the home screen', async () => {
+  it('a note, gender and country are shown to the stranger; a forbidden note is explained on the home screen', async () => {
     await start();
     const a = await stranger();
     const b = await stranger();
+    await a.click('#moreBox summary'); // interests, country and note sit in a collapsed section
     await a.fill('#noteInput', 'Here to talk cricket');
+    await a.click('#genderSeg label:has(input[value="f"])');
+    await a.selectOption('#countrySelect', 'IN');
     await startChat(a);
     await startChat(b);
     await b.waitForSelector('#input:not([disabled])');
     await expect.poll(() => b.locator('#messages').innerText()).toContain('Here to talk cricket');
+    expect(await b.locator('#messages').innerText()).toContain('Woman · 🇮🇳 India');
 
     const c = await stranger();
+    await c.click('#moreBox summary');
     await c.fill('#noteInput', 'i am 15');
     await startChat(c);
     await expect.poll(() => c.locator('#noteError').innerText()).toContain('18+');

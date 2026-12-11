@@ -35,6 +35,11 @@ function verify(kind: string, token: unknown, secret: string, maxLen: number): s
   return body;
 }
 
+/** What a room keeps instead of its PIN: a keyed hash, so a Redis dump does not reveal PINs. */
+export function pinHash(roomId: string, pin: string, secret: string): string {
+  return sign('pin', `${roomId}.${pin}`, secret).toString('base64url');
+}
+
 export function signPass(payload: PassPayload, secret: string): string {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   return `${body}.${sign('pass', body, secret).toString('base64url')}`;
@@ -70,6 +75,26 @@ export function readDevice(token: unknown, secret: string): string | null {
   return dev && isDeviceId(dev) ? dev : null;
 }
 
+/**
+ * A "resume token" lets the same browser tab take its chat seat back after its connection
+ * dropped (phones freeze background tabs). It names the seat and the device it belongs to;
+ * the server only honours it for that device and while that chat is still going.
+ */
+const SEAT_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export function signResume(sid: string, dev: string, secret: string): string {
+  const body = `${sid}~${dev}`;
+  return `${body}.${sign('resume', body, secret).toString('base64url')}`;
+}
+
+export function readResume(token: unknown, secret: string): { sid: string; dev: string } | null {
+  const body = verify('resume', token, secret, 256);
+  if (!body) return null;
+  const [sid, dev, extra] = body.split('~');
+  if (extra !== undefined || !sid || !SEAT_RE.test(sid) || !isDeviceId(dev)) return null;
+  return { sid, dev };
+}
+
 export function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
   const bb = Buffer.from(b);
@@ -90,4 +115,21 @@ export async function verifyTurnstile(secret: string, token: unknown, ip: string
   } catch {
     return false;
   }
+}
+
+/**
+ * An "account token" proves the browser signed in. The account id is derived from the
+ * sign-in provider's user id with an HMAC, so we never store the Google id, name or email.
+ */
+export function accountIdFor(provider: string, subject: string, secret: string): string {
+  return sign('acctid', `${provider}:${subject}`, secret).subarray(0, 16).toString('hex');
+}
+
+export function signAccount(id: string, secret: string): string {
+  return `${id}.${sign('acct', id, secret).toString('base64url')}`;
+}
+
+export function readAccount(token: unknown, secret: string): string | null {
+  const id = verify('acct', token, secret, 128);
+  return id && isDeviceId(id) ? id : null;
 }

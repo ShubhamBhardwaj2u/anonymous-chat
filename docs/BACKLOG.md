@@ -30,13 +30,18 @@ Collected while building and testing v2. Fix in the next round.
 17. Grafana falls back to the password `change-me` if none is set. Refuse to start without a real one.
 18. Deploys cause about 5 seconds of downtime (no rolling deploy).
 19. If a whole server dies mid-chat, partners on other servers aren't told. This only matters with multiple servers.
-20. One test failed once and never again in 10+ reruns. Watch for flakiness in CI.
+20. ✅ Flaky test found and fixed: two users queued in the same millisecond had a random order (test now cancels one first).
 21. ✅ Browser end-to-end tests (`npm run test:e2e`, 5 journeys) run in CI with Playwright.
 
 ## Launch blockers (not code)
 22. Brand name and domain. "Anonymous Chat" is a placeholder.
 23. Fill in the Terms and Privacy placeholders, then have a lawyer review them.
 24. Set up the NCMEC / India reporting channels, Turnstile keys, the blocked-terms list, and an uptime monitor.
+64. **India legal duties (ask a lawyer before launch).** Moderation can't make planning crime impossible, but the law expects us to respond.
+    - IT Rules 2021: publish a Grievance Officer with contact details; acknowledge complaints in 24h and resolve them in 15 days.
+    - A written process for law-enforcement requests: who answers, what we can share (reports with transcripts for 30 days, ban records, device and IP hashes), and how to preserve data on request.
+    - CERT-In directions (2022): may require keeping some logs (e.g. connection logs) for 180 days and reporting cyber incidents within 6 hours. Decide with the lawyer what metadata to keep, because today we keep almost nothing. Never keep message content.
+65. Review blocked-terms regularly, including terms for planning violence or selling illegal goods, not only CSAM and spam.
 25. ✅ **CI security scan fails** on the `cross-spawn` bug inside the npm copy bundled with the Node.js base image (Windows-only, not exploitable here, but it blocks publishing). Fix: remove npm and corepack from the final image.
 
 ## Round 2: full code review (2026-12-07)
@@ -89,13 +94,79 @@ Collected while building and testing v2. Fix in the next round.
 
 ## Phase B (current): more women, fair matching, private rooms, friends
 Order: P1 → P2 → P3 → P4 → P5 → P6 → P7.
-- P1. Onboarding: optional gender and country, with "prefer not to say" (#49).
-- P2. Soft "prefer women/men" setting (free), with a fairness cap so women aren't flooded. Safe mode on by default for women; two-way filter (#52).
-- P3. **Private rooms** (free; brings new users in by invitation).
-  - "Create private room" gives a secret link/code with 128-bit randomness, not guessable.
-  - Exactly 2 seats: the room locks once the second person joins. An optional PIN guards against a leaked link.
-  - Nothing stored. The room expires after it is idle (e.g. 24h) and can be ended by either person.
-  - Same 18+ gate, rate limits and Report button as random chat. A report closes the room.
+- P1. ✅ Onboarding: optional gender and country, with "prefer not to say" (#49).
+  - Shown to the stranger at match time ("Stranger: 👩 Woman · 🇮🇳 India") and kept in reports.
+  - Searches are counted per gender per day, and the admin dashboard has a "Women %" tile.
+  - The browser's country is suggested first, but nothing is pre-selected.
+- P2. ✅ "I'd like to meet: Anyone / Women / Men" (free).
+  - Strict for the first PREF_STRICT_SECONDS (10), then anyone. Both sides must accept each other.
+  - Women can tick "only this choice" so it never relaxes.
+  - Fairness: after FAIR_STREAK_CAP (3) chats in a row with people who sought out her gender, she is shielded from such seekers for one search window.
+  - Known limit: self-declared gender can be faked to get "women only" matches; the P6 trust score addresses this.
+- P2b. ✅ Safe mode: on by default for women (checkbox under "I am").
+  - Explicit messages (built-in English/Hinglish list, catches disguises like s3xy and n.u.d.e.s) are not delivered. She sees "Safe mode hid an explicit message"; the sender is told it wasn't delivered.
+  - After 3 such messages the chat ends for her and the pair is blocked for 24h.
+  - Reports from women get high priority.
+  - Later: let operators extend the word list from a file, and add AI moderation (#55).
+- P2c. ✅ Plus + Google sign-in.
+  - Only "Meet women" needs Plus, and it stays free for women. "Meet men" is free for everyone (men are not the scarce side).
+  - The Plus dialog shows plans: 1 day ₹29, 1 week ₹79, 1 month ₹199. These are placeholder prices until payments (#51), and the plan choice isn't used yet. Free for everyone signed in during the beta (`PLUS_FREE_WITH_ACCOUNT`).
+  - The account stores no name, email or photo: only an HMAC of the Google id, its creation date and plusUntil. It can be deleted from the dialog.
+  - Google's script loads only when the Plus dialog opens. `AUTH_DEV_LOGIN=true` gives a dev sign-in for local tests (refused in production).
+  - We do **not** ask Google for gender or birthday. It would need sensitive scopes, Google app verification and a scary consent screen, and those values are self-entered anyway, so they verify nothing.
+  - Accounts live in Redis (AOF on). Move accounts to Postgres before real payments (#51).
+- UI refresh ✅ (inspired by clean chat apps, our own design).
+  - Warm coral theme: `--accent` for big buttons, `--accent-ink` for small text, both contrast-checked.
+  - Start card: I am (icon tiles) → safe-mode switch → Meet (segmented) → collapsed "Interests, country & note" with a summary → Start.
+  - ✅ Compact scale (14.5px base, 11px labels), plans as list rows, dialogs and intro card restyled, line icons in the intro card.
+  - ✅ Admin console restyled with the app's coral theme and a "control room" look.
+    - The look: live status light in the header, monospace figures, small uppercase labels, a dot-grid page and glowing card edges.
+    - Phones: a scrollable tab bar, and the case view opens as a full-screen sheet.
+    - Fixed: the tab menu showed before login; the stat tiles overflowed on phones.
+  - ✅ iPhone fixes (found testing on a real phone):
+    - Text boxes are 16px on touch screens, so Safari no longer zooms in.
+    - The chat fits the area above the keyboard, and the header and newest message stay visible.
+    - No "Esc" hints on phones.
+    - Covered by an e2e test.
+- P2d. ✅ **Survive short drops** (found testing on an iPhone). Built as planned (see ARCHITECTURE "Dropped connections").
+  - Also restores the chat when the phone reloads the tab, and closing the page on a computer still ends the chat at once.
+  - Metric: `chat_connection_drops_total{outcome="back"|"expired"}`.
+  - ✅ Ticks on my messages: clock (sending) → ✓ sent → ✓✓ delivered, a real receipt from the stranger's browser and never "read". A red ! means the stranger dropped and never came back.
+  - Problem: phones freeze background tabs and apps, so the connection drops. Today the chat ends at once, so switching to WhatsApp for 30s loses the stranger.
+  - Plan: keep the chat for about 60s after a drop. The partner sees "Stranger's connection dropped, waiting…".
+  - The same browser rejoins with a short-lived, signed resume token, and queued messages are delivered on return (still never stored after the chat).
+  - Ends normally after the grace period. Add tests.
+- P3. ✅ **Private rooms** (free; brings new users in by invitation). See ARCHITECTURE "Private chats".
+  - "Chat privately with a friend" on the home page gives a one-time link (`/#room=<id>`, 128-bit random id) and a 6-digit PIN.
+  - ✅ **PIN:** the friend needs the link and the PIN. 5 wrong PINs close the room for good (the creator is told). The PIN is stored only as a keyed hash. The creator is told to send the two in different ways.
+  - Exactly 2 seats: the room is used up once the friend joins, and deleted when that chat ends. It is also deleted when the creator cancels, and expires after 24h unused.
+  - ✅ **Against misuse (e.g. planning crime):**
+    - Same 18+ gate, bans, message filters and Report button as random chat. A report ends the chat, which closes the room.
+    - Reports from private chats are high priority and tagged "private chat" in the admin console.
+    - A browser reported in the last 24h can't open private chats (random chat still works).
+    - Limits per browser: 3 rooms an hour, 10 a day, 10 wrong PINs an hour (right PINs and reconnects never count).
+    - Every private chat screen says the same rules apply and illegal activity is reported. The Terms and Guidelines say so too.
+    - Not done, on purpose: reading or storing private messages. That would break "messages are never stored" and is not required by law. See #64 for the legal duties.
+  - No random chat starts after a private one ("Leave" and "Home" instead of "Skip" and "New").
+  - Opening the link in an open tab works too, and the waiting screen (with the PIN) survives a phone reloading the tab.
+  - Metric: `chat_rooms_total{event="created"|"chat"|"bad_pin"|"locked"}`. Covered by unit and e2e tests.
+  - ✅ Bugs found testing on a phone (2026-12-10):
+    - Safe mode was ignored in private chats (it was only sent with a random search). It is now sent with the room, and also when switched mid-chat.
+    - After a reload or a dropped connection, a private chat turned into a "stranger" chat (wrong header, and Skip would start a random chat).
+    - After a dropped connection, opening the link again (a new tab) said "already has two people". Now the same browser gets its seat back (a resume token); anyone else is still refused.
+    - "Creating your private chat…" could hang forever (0 online) after the phone was in the background: the connection was dead but looked open, so the request was lost. Now an unanswered search or room request reconnects and is sent again after 8s, and coming back to the page checks the connection (`alive`). Applies to random chat too.
+    - Private-chat wording: no "stranger" or "won't be matched again" texts, and different messages for the PIN guesser and the person waiting.
+- ✅ **Full review (2026-12-11), fixed:**
+  - Wrong-PIN limit counted the creator's own reconnects (their waiting room broke after ~20). Only wrong PINs count now.
+  - Automatic flags (blocked words, a stated age under 18) also banned the sender's IP: one troll could block a whole mobile carrier IP. Now browser only; IP bans only for reports by a person.
+  - A ban left the banned person's private room open, so a friend could join a dead chat. A ban now closes it.
+  - The waiting card flashed for a moment when a friend joined.
+  - A server update during a private chat started a random chat. "Continued in another tab" in a private chat offered a random chat.
+  - The ban screen always said "reported by other users"; an under-18 block now says the site is 18+ only. A blocked-word message said "You left the chat".
+  - A tab left for 12+ hours lost its chat or waiting room on reload (expired pass); it is renewed quietly now.
+  - Docs and code comments brought up to date (session and room fields).
+  - Admin showed automatic reports as "Reporter: 'Automatic: …'"; they now read "Detected: …".
+- ✅ **Child safety in messages:** a message where the sender says they are under 18 is not delivered, ends the chat and files a high-priority `underage` report (CLAUDE.md rule; before, only notes were checked).
 - P4. **Friends** (paid to send a request; free to accept).
   - After a chat, either person can send "Add as friend". It needs both to accept, never one-sided.
   - Friends get a permanent private room, plus "online now" and a notification when the friend is waiting.

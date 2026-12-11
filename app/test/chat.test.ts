@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { io as ioClient } from 'socket.io-client';
+import { Redis } from 'ioredis';
 import {
   boot,
   client,
@@ -13,8 +14,10 @@ import {
   noEvent,
   once,
   pair,
+  redisUrl,
   shutdownAll,
   sleep,
+  type TestClient,
 } from './helpers.js';
 
 const ADMIN = { authorization: 'Bearer test-admin-token-0123456789abcdef0123', 'content-type': 'application/json' };
@@ -211,6 +214,179 @@ describe('matching and messaging', () => {
     expect(report.reportedNote).toBe('Looking for female 24');
   });
 
+  it('shows each stranger the other one\'s gender and country, counts searches by gender, keeps them in a report', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const b = await client(port);
+    const ma = once(a, 'matched');
+    const mb = once(b, 'matched');
+    a.emit('search', { profile: { gender: 'f', country: 'in' } });
+    await once(a, 'searching');
+    b.emit('search', { profile: { gender: 'robot', country: 'XX' } }); // invalid → "not said"
+    expect(await ma).toMatchObject({ gender: '', country: '' });
+    expect(await mb).toMatchObject({ gender: 'f', country: 'IN' });
+    await emitAck(b, 'report', { reason: 'harassment' });
+    const [report] = await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json();
+    expect(report).toMatchObject({ reportedGender: 'f', reportedCountry: 'IN' });
+    const { days } = await (await fetch(`http://127.0.0.1:${port}/api/admin/overview`, { headers: ADMIN })).json();
+    expect(days[0].byGender).toEqual({ f: 1, m: 0, x: 0, u: 1 });
+  });
+
+  describe('gender preferences', () => {
+    const P = (gender: string, want = '', only = false) => ({ profile: { gender, want, only } });
+    const matchedWithin = (s: Awaited<ReturnType<typeof client>>, ms: number) =>
+      Promise.race([once(s, 'matched').then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
+
+    it('prefers the wanted gender first, then relaxes to anyone', async () => {
+      const { port } = await boot({ PREF_STRICT_SECONDS: '1', PREFERENCE_NEEDS_PLUS: 'false' });
+      const woman = await client(port);
+      woman.emit('search', P('f'));
+      await once(woman, 'searching');
+      const seeker = await client(port);
+      const hit = once(seeker, 'matched');
+      seeker.emit('search', P('m', 'f'));
+      await hit; // a woman is waiting: matched at once
+
+      const man = await client(port);
+      man.emit('search', P('m'));
+      await once(man, 'searching');
+      const seeker2 = await client(port);
+      const early = matchedWithin(seeker2, 600);
+      seeker2.emit('search', P('m', 'f'));
+      expect(await early).toBe(false); // only a man is waiting: not yet
+      expect(await matchedWithin(seeker2, 2000)).toBe(true); // after the strict second: anyone
+    });
+
+    it('never matches a woman who chose "only" with someone else, even after the strict window', async () => {
+      const { port } = await boot({ PREF_STRICT_SECONDS: '1', PREFERENCE_NEEDS_PLUS: 'false' });
+      const woman = await client(port);
+      woman.emit('search', P('f', 'f', true));
+      await once(woman, 'searching');
+      const man = await client(port);
+      const m = matchedWithin(man, 2000);
+      man.emit('search', P('m'));
+      expect(await m).toBe(false);
+      const other = await client(port);
+      const w = once(woman, 'matched');
+      other.emit('search', P('f'));
+      await w;
+    });
+
+    it('shields a woman after a streak of men who sought out women', async () => {
+      const { port } = await boot({ PREF_STRICT_SECONDS: '2', FAIR_STREAK_CAP: '1', PREFERENCE_NEEDS_PLUS: 'false' });
+      const woman = await client(port);
+      const m1 = await client(port);
+      m1.emit('search', P('m', 'f'));
+      await once(m1, 'searching');
+      const first = once(woman, 'matched');
+      woman.emit('search', P('f'));
+      await first; // streak 1 = cap
+      woman.emit('leave');
+      await once(woman, 'ended');
+      const m2 = await client(port);
+      m2.emit('search', P('m', 'f'));
+      await once(m2, 'searching');
+      const shielded = matchedWithin(woman, 700);
+      woman.emit('search', P('f'));
+      expect(await shielded).toBe(false); // not handed straight to the next seeker
+      const anyone = await client(port);
+      const fair = once(anyone, 'matched');
+      anyone.emit('search', P('m')); // a man with no preference is fine
+      await fair;
+    });
+  });
+
+  describe('safe mode', () => {
+    it('hides explicit messages from a safe-mode user and ends the chat after 3', async () => {
+      const { port } = await boot();
+      const woman = await client(port);
+      const man = await client(port);
+      woman.emit('search', { profile: { gender: 'f', safe: true } });
+      await once(woman, 'searching');
+      const m = once(man, 'matched');
+      man.emit('search', { profile: { gender: 'm' } });
+      await m;
+      await once(woman, 'matched').catch(() => undefined);
+      expect(await emitAck(man, 'message', 'hi there')).toMatchObject({ ok: true });
+      const n = once(woman, 'notice');
+      expect(await emitAck(man, 'message', 'send nudes')).toEqual({ ok: false, error: 'safe_mode' });
+      expect(await n).toMatchObject({ code: 'safe_hidden' });
+      await emitAck(man, 'message', 'u r sexy');
+      const ended = once(woman, 'ended');
+      await emitAck(man, 'message', 's3xy pic bhejo');
+      expect(await ended).toMatchObject({ reason: 'safe' });
+    });
+
+    it('delivers the same message when safe mode is off, and puts women\'s reports first', async () => {
+      const { port } = await boot();
+      const a = await client(port);
+      const b = await client(port);
+      a.emit('search', { profile: { gender: 'f' } });
+      await once(a, 'searching');
+      const got = once(a, 'message');
+      b.emit('search', {});
+      await once(b, 'matched');
+      expect(await emitAck(b, 'message', 'you are sexy')).toMatchObject({ ok: true });
+      await got;
+      await emitAck(a, 'report', { reason: 'harassment' });
+      const [report] = await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json();
+      expect(report.priority).toBe('high');
+    });
+  });
+
+  describe('accounts and Plus', () => {
+    const signIn = async (port: number, name: string) =>
+      (await (await fetch(`http://127.0.0.1:${port}/api/auth/dev`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) })).json()) as { account: string; plus: boolean };
+
+    it('lets women (and anyone wanting men) choose for free; meeting women needs Plus', async () => {
+      const { port } = await boot({ AUTH_DEV_LOGIN: 'true', PLUS_FREE_WITH_ACCOUNT: 'false' });
+      const woman = await client(port);
+      const ok = once(woman, 'searching');
+      woman.emit('search', { profile: { gender: 'f', want: 'f' } });
+      await ok;
+      const man = await client(port);
+      const no = once(man, 'search_rejected');
+      man.emit('search', { profile: { gender: 'm', want: 'f' } });
+      expect(await no).toMatchObject({ code: 'plus' });
+      // signed in but without Plus: still refused; anyone (no preference) is always fine
+      const { account, plus } = await signIn(port, 'bob');
+      expect(plus).toBe(false);
+      const no2 = once(man, 'search_rejected');
+      man.emit('search', { profile: { gender: 'm', want: 'f' }, account });
+      expect(await no2).toMatchObject({ code: 'plus' });
+      // "meet men" is free for everyone
+      const men = await client(port);
+      const free = once(men, 'searching');
+      men.emit('search', { profile: { gender: 'm', want: 'm' } });
+      await free;
+      const anyone = once(man, 'matched');
+      man.emit('search', { profile: { gender: 'm' }, account });
+      await anyone.catch(() => undefined);
+    });
+
+    it('gives Plus to signed-in users during the free beta, and deletes the account on request', async () => {
+      const { port } = await boot({ AUTH_DEV_LOGIN: 'true' });
+      const { account, plus } = await signIn(port, 'carol');
+      expect(plus).toBe(true);
+      const man = await client(port);
+      const ok = once(man, 'searching');
+      man.emit('search', { profile: { gender: 'm', want: 'f' }, account });
+      await ok;
+      const me = `http://127.0.0.1:${port}/api/me`;
+      expect((await fetch(me, { headers: { 'x-account': account } })).status).toBe(200);
+      expect((await fetch(me, { method: 'DELETE', headers: { 'x-account': account } })).status).toBe(200);
+      expect((await fetch(me, { headers: { 'x-account': account } })).status).toBe(401);
+      expect((await fetch(me, { headers: { 'x-account': 'forged.token' } })).status).toBe(401);
+    });
+
+    it('has no dev sign-in unless switched on, and no Google sign-in without a client id', async () => {
+      const { port } = await boot();
+      const post = (path: string, body: unknown) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      expect((await post('/api/auth/dev', { name: 'x' })).status).toBe(404);
+      expect((await post('/api/auth/google', { credential: 'x' })).status).toBe(404);
+    });
+  });
+
   it('refuses a note with an under-18 age or contact details, before searching', async () => {
     const { port } = await boot();
     const a = await client(port);
@@ -255,8 +431,27 @@ describe('matching and messaging', () => {
     expect(m.interests).toEqual([]);
   });
 
-  it('tells the partner when someone skips or disconnects', async () => {
+  it('passes delivery receipts to the sender (received, never read), and caps them', async () => {
     const { port } = await boot();
+    const { a, b } = await pair(port);
+    const got = once(b, 'message');
+    const { ts } = await emitAck(a, 'message', 'hi');
+    expect((await got).ts).toBe(ts);
+    const receipt = once(a, 'delivered');
+    b.emit('delivered', ts);
+    expect(await receipt).toEqual({ ts });
+    // Junk is ignored, and a flood is cut off.
+    b.emit('delivered', 'nope');
+    let n = 0;
+    a.on('delivered', () => n++);
+    for (let i = 0; i < 100; i++) b.emit('delivered', i);
+    await sleep(500);
+    expect(n).toBe(59); // 60 per 10 s, and the real receipt above was the first
+  });
+
+  it('tells the partner when someone skips or disconnects', async () => {
+    // With no grace period, a dropped connection ends the chat at once (see "coming back" below).
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '0' });
     const { a, b } = await pair(port);
     const ended = once(b, 'ended');
     a.emit('leave');
@@ -305,7 +500,464 @@ describe('matching and messaging', () => {
   });
 });
 
+describe('coming back after a dropped connection', () => {
+  // Phones freeze background tabs, which drops the connection. The chat is kept for a grace period,
+  // and the same tab (same device, holding its resume token) takes its seat back.
+  async function dropAndPrepare(port: number) {
+    const { a, b } = await pair(port);
+    const token = (await a.seat).token;
+    expect(token).toBeTruthy();
+    return { a, b, token };
+  }
+
+  it('keeps the chat, tells the stranger, and replays what was missed', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const { a, b, token } = await dropAndPrepare(port);
+    const first = once(b, 'message');
+    expect((await emitAck(a, 'message', 'before the drop')).ok).toBe(true);
+    const since = (await first).ts as number;
+
+    const away = once(b, 'partner_away');
+    a.close();
+    expect(await away).toEqual({ seconds: 2 });
+    // The stranger keeps typing while a is gone: delivered on return.
+    expect((await emitAck(b, 'message', 'are you there?')).ok).toBe(true);
+
+    const back = once(b, 'partner_back');
+    const a2 = await client(port, a.ip, a.device, { resume: token, since });
+    const seat = await a2.seat;
+    expect(seat.resumed).toBe(true);
+    expect(seat.chat!.lines.map((l) => [l.mine, l.text])).toEqual([[false, 'are you there?']]);
+    await back;
+
+    // Same chat, both ways.
+    const toB = once(b, 'message');
+    expect((await emitAck(a2, 'message', 'back now')).ok).toBe(true);
+    expect((await toB).text).toBe('back now');
+    const toA = once(a2, 'message');
+    b.emit('message', 'welcome back');
+    expect((await toA).text).toBe('welcome back');
+    // The old connection's grace timer must not end the chat later.
+    await noEvent(b, 'ended', 2500);
+  });
+
+  it('answers a liveness check (a page back from the background tests its connection)', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    expect(await new Promise((r) => a.emit('alive', r))).toEqual({ ok: true });
+  });
+
+  it('a full reload (no "since") gets the whole chat back, both sides', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const { a, b, token } = await dropAndPrepare(port);
+    const got = once(b, 'message');
+    await emitAck(a, 'message', 'mine');
+    await got;
+    const got2 = once(a, 'message');
+    b.emit('message', 'theirs');
+    await got2;
+    a.close();
+    const a2 = await client(port, a.ip, a.device, { resume: token });
+    const seat = await a2.seat;
+    expect(seat.chat!.lines.map((l) => [l.mine, l.text])).toEqual([[true, 'mine'], [false, 'theirs']]);
+  });
+
+  it('ends the chat as a disconnect when the tab does not come back in time', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '1' });
+    const { a, b, token } = await dropAndPrepare(port);
+    const ended = once(b, 'ended', 4000);
+    a.close();
+    expect(await ended).toEqual({ by: 'stranger', reason: 'disconnect' });
+    // Too late: a fresh seat, not the old chat.
+    const a2 = await client(port, a.ip, a.device, { resume: token });
+    expect((await a2.seat).resumed).toBe(false);
+    // And b can find someone new right away.
+    const mb = once(b, 'searching');
+    b.emit('search', {});
+    await mb;
+  });
+
+  it('takes the seat from an old connection that still looks alive', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const { a, b, token } = await dropAndPrepare(port);
+    const replaced = once(a, 'replaced');
+    const gone = once(a, 'disconnect');
+    const a2 = await client(port, a.ip, a.device, { resume: token });
+    expect((await a2.seat).resumed).toBe(true);
+    await replaced;
+    await gone;
+    // The old connection closing is not the chat ending.
+    await noEvent(b, 'ended', 500);
+    const toB = once(b, 'message');
+    expect((await emitAck(a2, 'message', 'still here')).ok).toBe(true);
+    expect((await toB).text).toBe('still here');
+  });
+
+  it('tells the returning tab when the stranger left while it was away', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const { a, b, token } = await dropAndPrepare(port);
+    const away = once(b, 'partner_away');
+    a.close();
+    await away;
+    b.emit('leave');
+    await once(b, 'ended');
+    const a2 = await client(port, a.ip, a.device, { resume: token });
+    expect((await a2.seat).resumed).toBe(false);
+    // The seat still works for a new search.
+    const s = once(a2, 'searching');
+    a2.emit('search', {});
+    await s;
+  });
+
+  it('refuses a resume token from another device, or a forged one', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const { a, token } = await dropAndPrepare(port);
+    a.close();
+    const other = await client(port, a.ip, undefined, { resume: token }); // same network, different browser
+    expect((await other.seat).resumed).toBe(false);
+    // Flip one character of the signature (not the last one: its low bits are only base64 padding).
+    const i = token.lastIndexOf('.') + 5;
+    const tampered = token.slice(0, i) + (token[i] === 'A' ? 'B' : 'A') + token.slice(i + 1);
+    const forged = await client(port, a.ip, a.device, { resume: tampered });
+    expect((await forged.seat).resumed).toBe(false);
+  });
+
+  it('works across instances: the tab can come back on another server', async () => {
+    const s1 = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const s2 = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const { a, b } = await pair(s1.port, s2.port);
+    const token = (await a.seat).token;
+    const away = once(b, 'partner_away');
+    a.close();
+    await away;
+    const back = once(b, 'partner_back');
+    const a2 = await client(s2.port, a.ip, a.device, { resume: token });
+    expect((await a2.seat).resumed).toBe(true);
+    await back;
+    const toA = once(a2, 'message');
+    b.emit('message', 'hello across');
+    expect((await toA).text).toBe('hello across');
+    // s1's grace timer for the old connection must leave the chat alone.
+    await noEvent(b, 'ended', 2500);
+  });
+});
+
+describe('private rooms', () => {
+  // A secret link for one chat with one person. Same pass, filters and reports as random chat.
+  // A room is its id (in the link) plus a 6-digit PIN the creator passes on separately.
+  type Room = { id: string; pin: string };
+  async function createRoom(c: TestClient): Promise<Room> {
+    const room = once<Room>(c, 'room');
+    c.emit('room_create');
+    const r = await room;
+    expect(r.id).toMatch(/^[A-Za-z0-9_-]{22}$/); // 128 random bits
+    expect(r.pin).toMatch(/^\d{6}$/);
+    return r;
+  }
+  async function joinRoom(c: TestClient, room: Room) {
+    const m = once(c, 'matched');
+    c.emit('room_join', room);
+    return m;
+  }
+  const wrongPin = (room: Room) => ({ id: room.id, pin: room.pin === '000000' ? '111111' : '000000' });
+
+  it('creator waits, friend joins, they chat; the room is gone after the chat', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const b = await client(port);
+    const id = await createRoom(a);
+    const ma = once(a, 'matched');
+    const mb = await joinRoom(b, id);
+    expect(mb).toMatchObject({ room: true, interests: [] });
+    expect(await ma).toMatchObject({ room: true });
+    const got = once(b, 'message');
+    expect((await emitAck(a, 'message', 'hey it is me')).ok).toBe(true);
+    expect((await got).text).toBe('hey it is me');
+    const ended = once(b, 'ended');
+    a.emit('leave');
+    expect(await ended).toEqual({ by: 'stranger', reason: 'skip' });
+    // One room, one chat: the link no longer works.
+    const c = await client(port);
+    const err = once(c, 'room_error');
+    c.emit('room_join', id);
+    expect(await err).toEqual({ code: 'gone' });
+  });
+
+  it('a third person cannot get in', async () => {
+    const { port } = await boot();
+    const [a, b, c] = [await client(port), await client(port), await client(port)];
+    const id = await createRoom(a);
+    await joinRoom(b, id);
+    const err = once(c, 'room_error');
+    c.emit('room_join', id);
+    expect(await err).toEqual({ code: 'full' });
+  });
+
+  it('survives the creator leaving to share the link: whoever comes first waits', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const id = await createRoom(a);
+    a.close(); // switched to WhatsApp: the connection dropped
+    await sleep(100);
+    const b = await client(port);
+    const waiting = once(b, 'room');
+    b.emit('room_join', id);
+    expect(await waiting).toEqual({ id: id.id }); // the friend now waits (and is not told the PIN)
+    const a2 = await client(port, a.ip, a.device); // the creator comes back
+    const mb = once(b, 'matched');
+    await joinRoom(a2, id);
+    await mb;
+  });
+
+  it('either person can cancel before the chat starts; the link then stops working', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const id = await createRoom(a);
+    a.emit('room_cancel');
+    await sleep(100);
+    const b = await client(port);
+    const err = once(b, 'room_error');
+    b.emit('room_join', id);
+    expect(await err).toEqual({ code: 'gone' });
+  });
+
+  it('the same browser in a second tab takes the waiting spot instead of chatting with itself', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const id = await createRoom(a);
+    const tab2 = await client(port, a.ip, a.device);
+    const waiting = once(tab2, 'room');
+    tab2.emit('room_join', id);
+    await waiting;
+    await noEvent(a, 'matched', 300);
+    const b = await client(port);
+    const m2 = once(tab2, 'matched');
+    await joinRoom(b, id);
+    await m2;
+  });
+
+  it('refuses bad ids, limits room creation, and searching leaves the room', async () => {
+    const { port } = await boot({ ROOMS_PER_HOUR_PER_DEVICE: '2' });
+    const a = await client(port);
+    for (const bad of ['short', 42, { id: 'x' }, 'A'.repeat(22), { id: 'A'.repeat(22), pin: '123456' }]) {
+      const err = once(a, 'room_error');
+      a.emit('room_join', bad);
+      expect(await err).toEqual({ code: 'gone' });
+    }
+    const first = await createRoom(a);
+    await createRoom(a);
+    const err = once(a, 'room_error');
+    a.emit('room_create');
+    expect(await err).toEqual({ code: 'slow_down' });
+    // Starting a random search: no longer waiting in a room.
+    a.emit('search', {});
+    await once(a, 'searching');
+    const b = await client(port);
+    const waiting = once(b, 'room');
+    b.emit('room_join', first);
+    await waiting; // b waits alone: a is not pulled into the room
+    await noEvent(a, 'matched', 300);
+  });
+
+  it('two people kept apart after a report cannot meet through a room, and a report closes the room', async () => {
+    const { port } = await boot();
+    const { a, b } = await pair(port);
+    expect((await emitAck(b, 'report', { reason: 'harassment' })).ok).toBe(true);
+    const id = await createRoom(b);
+    const err = once(a, 'room_error');
+    a.emit('room_join', id);
+    expect(await err).toEqual({ code: 'blocked' });
+    // Someone reported in the last day cannot open private chats (random chat still works).
+    const notNow = once(a, 'room_error');
+    a.emit('room_create');
+    expect(await notNow).toEqual({ code: 'not_now' });
+
+    // A report inside a room ends the chat and deletes the room.
+    const c = await client(port);
+    const d = await client(port);
+    const id2 = await createRoom(c);
+    await joinRoom(d, id2);
+    expect((await emitAck(d, 'report', { reason: 'spam' })).ok).toBe(true);
+    // Moderators see it came from a private chat, and look at it first.
+    const reports = (await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json()) as Array<{ reason: string; privateChat?: boolean; priority: string }>;
+    expect(reports.find((r) => r.reason === 'spam')).toMatchObject({ privateChat: true, priority: 'high' });
+    expect(reports.find((r) => r.reason === 'harassment')?.privateChat).toBeUndefined();
+    const e = await client(port);
+    const gone = once(e, 'room_error');
+    e.emit('room_join', id2);
+    expect(await gone).toEqual({ code: 'gone' });
+  });
+
+  it('safe mode protects private chats too, and can be switched on mid-chat', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const room = once<Room>(a, 'room');
+    a.emit('room_create', { safe: true });
+    const r = await room;
+    const b = await client(port);
+    await joinRoom(b, r);
+    expect(await emitAck(b, 'message', 'chut kesi hai')).toEqual({ ok: false, error: 'safe_mode' });
+    // The other way round: b has it off, then turns it on.
+    expect(await emitAck(a, 'message', 'u r sexy')).toMatchObject({ ok: true });
+    b.emit('safe', true);
+    await sleep(100);
+    expect(await emitAck(a, 'message', 'u r sexy')).toEqual({ ok: false, error: 'safe_mode' });
+  });
+
+  it('a private chat is still private after the phone reloads', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '2' });
+    const a = await client(port);
+    const r = await createRoom(a);
+    const b = await client(port);
+    await joinRoom(b, r);
+    const { token } = await a.seat;
+    a.close();
+    const a2 = await client(port, a.ip, a.device, { resume: token });
+    expect((await a2.seat).chat).toMatchObject({ room: true });
+  });
+
+  it('one of the two, back in a new tab after a drop, gets their seat back (a third person does not)', async () => {
+    const { port } = await boot({ RECONNECT_GRACE_SECONDS: '5' });
+    const a = await client(port);
+    const r = await createRoom(a);
+    const b = await client(port);
+    await joinRoom(b, r);
+    const away = once(a, 'partner_away');
+    b.close(); // the phone dropped the connection
+    await away;
+    // A new tab of the same browser opens the link again.
+    const tab = await client(port, b.ip, b.device);
+    const err = once<{ code: string; token: string }>(tab, 'room_error');
+    tab.emit('room_join', r);
+    const { code, token } = await err;
+    expect(code).toBe('rejoin');
+    const back = once(a, 'partner_back');
+    const b2 = await client(port, b.ip, b.device, { resume: token });
+    expect((await b2.seat)).toMatchObject({ resumed: true, chat: { room: true } });
+    await back;
+    const got = once(a, 'message');
+    await emitAck(b2, 'message', 'back again');
+    expect((await got).text).toBe('back again');
+    // Someone else with the link and PIN is still turned away.
+    const c = await client(port);
+    const full = once(c, 'room_error');
+    c.emit('room_join', r);
+    expect(await full).toEqual({ code: 'full' });
+  });
+
+  it('the link alone is not enough: a wrong PIN is refused, and too many close the room', async () => {
+    const { port } = await boot({ ROOM_PIN_TRIES: '4' });
+    const a = await client(port);
+    const room = await createRoom(a);
+    const b = await client(port);
+    for (const left of [3, 2]) {
+      const err = once(b, 'room_error');
+      b.emit('room_join', wrongPin(room));
+      expect(await err).toEqual({ code: 'bad_pin', triesLeft: left });
+    }
+    const err = once(b, 'room_error');
+    b.emit('room_join', { id: room.id }); // no PIN at all counts as wrong
+    expect(await err).toEqual({ code: 'bad_pin', triesLeft: 1 });
+    // The last wrong try closes the room, and the creator is told.
+    const told = once(a, 'room_error');
+    const locked = once(b, 'room_error');
+    b.emit('room_join', wrongPin(room));
+    expect(await locked).toEqual({ code: 'too_many' });
+    expect(await told).toEqual({ code: 'locked' });
+    // Even the right PIN no longer works.
+    const c = await client(port);
+    const gone = once(c, 'room_error');
+    c.emit('room_join', room);
+    expect(await gone).toEqual({ code: 'gone' });
+  });
+
+  it('the PIN is not kept in Redis in plain text', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const room = await createRoom(a);
+    const r = new Redis(redisUrl());
+    const stored = await r.hgetall(`test:room:${room.id}`);
+    await r.quit();
+    expect(stored.pin).toBeTruthy();
+    expect(JSON.stringify(stored)).not.toContain(room.pin);
+  });
+
+  it('limits how many rooms one browser makes in a day, and how many wrong PINs it tries', async () => {
+    const { port } = await boot({ ROOMS_PER_DAY_PER_DEVICE: '1', ROOM_BAD_PINS_PER_HOUR_PER_DEVICE: '2' });
+    const a = await client(port);
+    const room = await createRoom(a);
+    const err = once(a, 'room_error');
+    a.emit('room_create');
+    expect(await err).toEqual({ code: 'slow_down' });
+    const b = await client(port);
+    for (let i = 0; i < 2; i++) {
+      const e = once(b, 'room_error');
+      b.emit('room_join', wrongPin(room));
+      expect((await e).code).toBe('bad_pin');
+    }
+    const slow = once(b, 'room_error');
+    b.emit('room_join', room);
+    expect(await slow).toEqual({ code: 'slow_down' });
+  });
+
+  it('the creator coming back many times (phone reconnects) never hits a limit', async () => {
+    const { port } = await boot({ ROOM_BAD_PINS_PER_HOUR_PER_DEVICE: '2' });
+    const a = await client(port);
+    const room = await createRoom(a);
+    for (let i = 0; i < 25; i++) {
+      const back = once(a, 'room');
+      a.emit('room_join', room);
+      expect(await back).toEqual({ id: room.id });
+    }
+    const b = await client(port);
+    const m = once(a, 'matched');
+    await joinRoom(b, room);
+    await m;
+  });
+
+  it('a friend joining goes straight into the chat (no waiting screen first)', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const room = await createRoom(a);
+    const b = await client(port);
+    let sawRoom = false;
+    b.on('room', () => { sawRoom = true; });
+    await joinRoom(b, room);
+    await sleep(100);
+    expect(sawRoom).toBe(false);
+  });
+
+  it('a ban closes the private chat link the banned person was waiting on', async () => {
+    const { port } = await boot();
+    const a = await client(port);
+    const room = await createRoom(a);
+    const res = await fetch(`http://127.0.0.1:${port}/api/admin/bans`, {
+      method: 'POST',
+      headers: { ...ADMIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'device', id: deviceId(a.device), minutes: 60, reason: 'test' }),
+    });
+    expect(res.ok).toBe(true);
+    await sleep(100);
+    const b = await client(port);
+    const gone = once(b, 'room_error');
+    b.emit('room_join', room);
+    expect(await gone).toEqual({ code: 'gone' });
+  });
+});
+
 describe('safety', () => {
+  it('a message saying the sender is under 18 is not delivered, ends the chat and is reported', async () => {
+    const { port } = await boot();
+    const { a, b } = await pair(port);
+    await emitAck(a, 'message', 'hi');
+    const ended = once(b, 'ended');
+    expect(await emitAck(a, 'message', 'i am 15 btw')).toEqual({ ok: false, error: 'minor' });
+    await noEvent(b, 'message', 100).catch(() => undefined);
+    expect(await ended).toEqual({ by: 'stranger', reason: 'skip' });
+    const reports = (await (await fetch(`http://127.0.0.1:${port}/api/admin/reports`, { headers: ADMIN })).json()) as Array<{ reason: string; priority: string; source: string }>;
+    expect(reports[0]).toMatchObject({ reason: 'underage', priority: 'high', source: 'filter' });
+  });
+
   it('a report ends the chat, stores evidence, and blocks re-matching the pair', async () => {
     const { port } = await boot();
     const { a, b } = await pair(port);
@@ -367,15 +1019,26 @@ describe('safety', () => {
     expect((await getSession(port, offenderIp)).pass).toBeTruthy();
   });
 
-  it('severe reports also put a short ban on the IP', async () => {
+  it('severe reports from a person also put a short ban on the IP', async () => {
+    const s = await boot();
+    const { a, b } = await pair(s.port);
+    expect((await emitAck(b, 'report', { reason: 'illegal' })).ok).toBe(true);
+    await sleep(150);
+    const bans = await (await fetch(`http://127.0.0.1:${s.port}/api/admin/bans`, { headers: ADMIN })).json();
+    expect(bans.map((x: { kind: string }) => x.kind).sort()).toEqual(['device', 'ip']);
+    await expect(getSession(s.port, a.ip)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('automatic flags ban only the browser, never the shared IP (no one can get a carrier IP blocked)', async () => {
     const s = await boot();
     s.filter.setBlockedTerms(['!forbiddenword']);
     const { a } = await pair(s.port);
     await emitAck(a, 'message', 'forbiddenword');
+    const p2 = await pair(s.port);
+    await emitAck(p2.a, 'message', 'i am 15');
     await sleep(150);
     const bans = await (await fetch(`http://127.0.0.1:${s.port}/api/admin/bans`, { headers: ADMIN })).json();
-    expect(bans.map((b: { kind: string }) => b.kind).sort()).toEqual(['device', 'ip']);
-    await expect(getSession(s.port, a.ip)).rejects.toMatchObject({ status: 403 });
+    expect(bans.map((x: { kind: string }) => x.kind)).toEqual(['device', 'device']);
   });
 
   it('does not close a chat while one side is only reading', async () => {
@@ -400,7 +1063,7 @@ describe('safety', () => {
     await ended;
     await sleep(100);
     const reports = await (await fetch(`http://127.0.0.1:${s.port}/api/admin/reports`, { headers: ADMIN })).json();
-    expect(reports[0]).toMatchObject({ source: 'filter', priority: 'high', reason: 'illegal', autoAction: 'device cooldown 60m + IP 60m' });
+    expect(reports[0]).toMatchObject({ source: 'filter', priority: 'high', reason: 'illegal', autoAction: 'device cooldown 60m' /* no IP ban for automatic flags */ });
 
     // non-severe terms are filed as spam without a cooldown
     const p2 = await pair(s.port);
@@ -537,7 +1200,10 @@ describe('appeals', () => {
     b.emit('search', {});
     await once(b, 'searching');
     await noEvent(a, 'matched');
-    // ...and a later report against the same device shows this one, with its outcome
+    // ...and a later report against the same device shows this one, with its outcome.
+    // (b stops searching first: a and b can share a queue timestamp, so c could otherwise get b.)
+    b.emit('cancel');
+    await once(b, 'idle').catch(() => undefined);
     const c = await client(port);
     const m = once(a, 'matched');
     c.emit('search', {});

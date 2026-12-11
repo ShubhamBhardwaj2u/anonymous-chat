@@ -17,8 +17,10 @@
       <img src="/favicon.svg" alt="" width="26" height="26">
       <span>Anonymous<b>Chat</b></span>
     </a>
+    <span id="testBadge" class="test-badge hidden" title="Test version: data may be wiped at any time">TEST</span>
     <div class="topbar-right">
-      <span class="online" title="People online now"><i class="dot"></i><span id="onlineCount">–</span> online</span>
+      <span class="online" title="People online now"><i class="dot"></i><span id="onlineCount">–</span><span class="online-word"> online</span></span>
+      <button class="btn plus-btn hidden" id="plusBtn" type="button">⭐ Plus</button>
       <button class="icon-btn" id="soundBtn" aria-label="Toggle sounds" title="Sounds">🔔</button>
       <button class="icon-btn" id="themeBtn" aria-label="Toggle theme" title="Theme">🌓</button>
     </div>
@@ -26,31 +28,66 @@
 
   <!-- ============================== HOME ============================== -->
   <main id="home" class="view home">
-    <section class="hero">
-      <h1>Talk to someone new.<br><span class="accent">Right now.</span></h1>
-      <p class="lead">One-on-one anonymous text chat. No account, no history, nothing stored. Skip anytime.</p>
-
+    <section class="start">
       <div class="card start-card">
-        <label for="interestInput" class="label">Add interests <span class="muted">(optional – match with people who like the same things)</span></label>
-        <div class="tag-input" id="tagBox">
-          <div id="tagList" class="tags"></div>
-          <input id="interestInput" type="text" maxlength="24" placeholder="music, gaming, movies…" autocomplete="off" enterkeyhint="done">
+        <div class="start-head">
+          <span class="logo-bubble" aria-hidden="true"><img src="/favicon.svg" alt="" width="26" height="26"></span>
+          <h1>Talk to someone new</h1>
+          <p class="muted">Anonymous one-on-one chat. Nothing is stored.</p>
         </div>
-        <label for="noteInput" class="label note-label">Your note <span class="muted">(optional – the stranger sees it when the chat starts)</span></label>
-        <div class="note-box">
-          <input id="noteInput" type="text" maxlength="40" placeholder="e.g. Here to talk cricket 🏏" autocomplete="off" enterkeyhint="go">
-          <span id="noteCount" class="note-count muted">0/40</span>
-        </div>
-        <p id="noteError" class="error hidden" role="alert"></p>
-        <p class="tiny muted note-rules">No ages under 18, usernames, phone numbers or links. Notes break the rules → reported like messages.</p>
-        <button id="startBtn" class="btn btn-primary btn-lg">Start chatting</button>
-        <p class="tiny muted">By starting, you confirm you are 18+ and agree to the <a href="/terms">Terms</a> and <a href="/guidelines">Community Guidelines</a>.</p>
-      </div>
 
+        <p class="section-label" id="genderLbl">I am</p>
+        <div class="gtiles" id="genderSeg" role="radiogroup" aria-labelledby="genderLbl">
+          <label class="gtile"><input type="radio" name="gender" value="f"><span><svg class="gicon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="5"/><path d="M12 14v7M9 18h6"/></svg>Woman</span></label>
+          <label class="gtile"><input type="radio" name="gender" value="m"><span><svg class="gicon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="14" r="5"/><path d="M14 10l6-6M15 4h5v5"/></svg>Man</span></label>
+          <label class="gtile"><input type="radio" name="gender" value="x"><span><svg class="gicon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg>Other</span></label>
+          <input type="radio" name="gender" value="" hidden aria-hidden="true">
+        </div>
+        <label id="safeRow" class="switch-row hidden">
+          <span><b>🛡️ Safe mode</b><small class="muted">Hide explicit messages</small></span>
+          <input type="checkbox" id="safeCheck" class="switch">
+        </label>
+
+        <p class="section-label" id="wantLbl">Meet</p>
+        <div class="segmented" id="wantSeg" role="radiogroup" aria-labelledby="wantLbl">
+          <label><input type="radio" name="want" value=""><span>Anyone</span></label>
+          <label><input type="radio" name="want" value="f"><span>Women<i class="plus-tag hidden" id="plusTag">PLUS</i></span></label>
+          <label><input type="radio" name="want" value="m"><span>Men</span></label>
+        </div>
+        <p id="wantHint" class="tiny muted want-hint hidden">Your choice first, then anyone after a few seconds.</p>
+        <label id="onlyRow" class="switch-row hidden">
+          <span><b>Only this choice</b><small class="muted">Never anyone else. You may wait longer.</small></span>
+          <input type="checkbox" id="onlyCheck" class="switch">
+        </label>
+
+        <details class="more" id="moreBox">
+          <summary><span>Interests, country &amp; note</span><small id="moreSummary" class="muted">Optional</small></summary>
+          <div class="more-body">
+            <p class="section-label">Interests</p>
+            <div class="tag-input" id="tagBox">
+              <div id="tagList" class="tags"></div>
+              <input id="interestInput" type="text" maxlength="24" placeholder="music, cricket, movies…" autocomplete="off" enterkeyhint="done" aria-label="Interests">
+            </div>
+            <p class="section-label">From</p>
+            <select id="countrySelect" class="country" aria-label="Country"><option value="">Prefer not to say</option></select>
+            <p class="section-label">Note <span class="muted">· shown to the stranger</span></p>
+            <div class="note-box">
+              <input id="noteInput" type="text" maxlength="40" placeholder="A line about you" autocomplete="off" enterkeyhint="go" aria-label="Note">
+              <span id="noteCount" class="note-count muted">0/40</span>
+            </div>
+            <p class="tiny muted note-rules">No ages under 18, usernames, numbers or links.</p>
+          </div>
+        </details>
+        <p id="noteError" class="error hidden" role="alert"></p>
+
+        <button id="startBtn" class="btn btn-primary btn-lg">Start chatting</button>
+        <button id="roomBtn" class="btn room-btn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>Chat privately with a friend</button>
+        <p class="tiny muted fine">By starting you confirm you are 18+ and agree to the <a href="/terms">Terms</a> and <a href="/guidelines">Guidelines</a>.</p>
+      </div>
       <ul class="features">
-        <li><b>🔒 Private</b><span>Messages aren't saved. Close the tab and they're gone.</span></li>
-        <li><b>🎯 Interests</b><span>Get matched with people who share your interests.</span></li>
-        <li><b>🛡️ Moderated</b><span>Report people who break the rules. Repeat offenders are banned.</span></li>
+        <li>🔒 Messages are never saved</li>
+        <li>🛡️ Moderated, with safe mode</li>
+        <li>⚡ No sign-up needed</li>
       </ul>
     </section>
   </main>
@@ -126,6 +163,50 @@
         <button type="submit" class="btn btn-danger">Report</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="plusModal" class="modal plus-modal" aria-labelledby="plusTitle">
+    <button type="button" class="modal-x" data-close aria-label="Close">✕</button>
+    <div class="plus-hero">
+      <span class="plus-badge">PLUS</span>
+      <h2 id="plusTitle">Meet women first</h2>
+      <p class="muted">Free for women, always.</p>
+    </div>
+
+    <div id="plusSignedOut">
+      <div class="plans" role="radiogroup" aria-label="Plans" id="plans">
+        <label class="plan"><input type="radio" name="plan" value="day"><span class="plan-name">1 day</span><b class="plan-price">₹29</b></label>
+        <label class="plan"><input type="radio" name="plan" value="week" checked><span class="plan-name">1 week <i class="plan-tag">Popular</i></span><b class="plan-price">₹79</b></label>
+        <label class="plan"><input type="radio" name="plan" value="month"><span class="plan-name">1 month <small class="muted">₹7/day</small></span><b class="plan-price">₹199</b></label>
+      </div>
+      <ul class="perks">
+        <li>✓ Women first, then anyone</li>
+        <li>✓ Still anonymous: strangers never know</li>
+        <li class="soon">✓ Add friends and chat again <i>soon</i></li>
+      </ul>
+      <div id="plusBeta" class="beta-banner hidden">🎉 <b>Free during the beta.</b> Sign in, no payment.</div>
+      <div id="googleBtn" class="google-btn"></div>
+      <button type="button" id="devLoginBtn" class="btn hidden">🧪 Dev sign-in (local testing only)</button>
+      <p id="plusError" class="error hidden" role="alert"></p>
+      <details class="privacy">
+        <summary>🔒 Private by design</summary>
+        <ul>
+          <li>Strangers never see your name, email or photo.</li>
+          <li>We keep only a random account number, not your name or email.</li>
+          <li>Messages are never saved. Delete your account anytime.</li>
+        </ul>
+      </details>
+    </div>
+
+    <div id="plusSignedIn" class="hidden">
+      <p class="plus-status" id="plusStatus"></p>
+      <button type="button" class="btn btn-primary plus-go" data-close>Start meeting</button>
+      <div class="plus-account">
+        <button type="button" class="link-btn" id="signOutBtn">Sign out</button>
+        <span class="muted">·</span>
+        <button type="button" class="link-btn danger" id="deleteAcctBtn">Delete account</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="feedbackModal" class="modal">

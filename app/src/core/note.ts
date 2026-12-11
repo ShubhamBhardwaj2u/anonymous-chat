@@ -28,6 +28,24 @@ const MINOR_AGE = [
   /\b(?:[1-9]|1[0-2])(?:th|st|nd|rd)\s*(?:class|std|grade|standard)\b/i,
 ];
 
+/**
+ * A chat message where the sender says they are under 18 ("i am 15", "im 16 f", "main 15 saal ki hu",
+ * "my age is 14", or an "asl" line like "16 f delhi"). Stricter than the note check, because messages are
+ * free conversation: "i am 15 minutes away" or "my son is 15 years old" must not match.
+ */
+const MESSAGE_MINOR_AGE = [
+  // "i am 15 ...", unless the number is clearly something else ("i am 15 minutes away", "main 15 min me").
+  /\b(?:i\s*am|i'?m|im|main|mai)\s+(?:only\s+|just\s+)?1[0-7](?!\d|[.:]\d|%|\+)(?!\s*(?:min|mins|minutes?|mint|secs?|seconds?|hours?|hrs?|days?|weeks?|months?|km|kms|kgs?|cm|ft|feet|th|st|nd|rd|of|out|percent|points?|pts|rs|rupees|steps|floors?|baje|bje|tak|ghante|din)\b)/i,
+  /\b(?:my\s+age\s+(?:is\s+)?|meri\s+(?:age|umr|umar)\s+(?:hai\s+)?)1[0-7]\b(?!\s*(?:k|cm|kg|ft|%|\+))/i,
+  /^\s*1[0-7]\s*[/,-]?\s*(?:m|f|male|female|boy|girl)\b/i,
+  /^\s*(?:m|f|male|female|boy|girl)\s*[/,-]?\s*1[0-7]\b/i,
+];
+
+export function statesMinorAge(text: string): boolean {
+  const t = text.normalize('NFKC').replace(INVISIBLE_RE, '').replace(/\s+/g, ' ');
+  return MESSAGE_MINOR_AGE.some((re) => re.test(t));
+}
+
 const CONTACT = [
   /(?:^|\s)@[a-z0-9_.]{3,}/i, // @handle
   /(?:\d[\s.-]?){7,}/, // phone number

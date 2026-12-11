@@ -38,6 +38,14 @@ const schema = z.object({
 
   /** Cloudflare Turnstile (free bot protection). Both empty = disabled. */
   TURNSTILE_SITE_KEY: z.string().default(''),
+  /** Google Sign-In OAuth client id (Google Cloud console → Credentials). Empty = sign-in hidden. */
+  GOOGLE_CLIENT_ID: z.string().default(''),
+  /** Local testing only: a "Dev sign-in" button that skips Google. Refused in production. */
+  AUTH_DEV_LOGIN: bool.default(false),
+  /** "I'd like to meet" needs Plus, except for women. false = free for everyone. */
+  PREFERENCE_NEEDS_PLUS: bool.default(true),
+  /** Until payments exist: signing in gives Plus for free (beta). */
+  PLUS_FREE_WITH_ACCOUNT: bool.default(true),
   TURNSTILE_SECRET_KEY: z.string().default(''),
 
   /** Allow the same device (two tabs of one browser) to be matched with itself. Local testing only. */
@@ -45,10 +53,19 @@ const schema = z.object({
 
   /** Seconds an interest-tag search waits before falling back to random matching. */
   INTEREST_FALLBACK_SECONDS: z.coerce.number().int().min(0).default(10),
+  /** How long a "prefer women/men" choice is strict before anyone is allowed (0 = always anyone). */
+  PREF_STRICT_SECONDS: z.coerce.number().int().min(0).default(10),
+  /** After this many chats in a row with people who sought out their gender, a user is shielded for one search window. */
+  FAIR_STREAK_CAP: z.coerce.number().int().min(0).default(3),
   /** Seconds a search may stay unmatched before it is cancelled. */
   SEARCH_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(300),
   /** Seconds of total silence in a chat before it is closed. */
   CHAT_IDLE_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(600),
+  /**
+   * Seconds a chat is kept after one side's connection drops (phones freeze background tabs),
+   * so the same tab can come back to it. 0 = end the chat at once.
+   */
+  RECONNECT_GRACE_SECONDS: z.coerce.number().int().min(0).max(600).default(60),
 
   MAX_MESSAGE_LENGTH: z.coerce.number().int().positive().default(1000),
   /** Burst of messages allowed per socket within MESSAGE_RATE_WINDOW_MS. */
@@ -65,6 +82,16 @@ const schema = z.object({
   MAX_CONNECTIONS_PER_DEVICE: z.coerce.number().int().positive().default(6),
   MAX_CONNECTIONS_PER_IP: z.coerce.number().int().positive().default(300),
   SEARCHES_PER_MINUTE_PER_DEVICE: z.coerce.number().int().positive().default(30),
+  /** Private rooms one browser may create per hour and per day (they are for friends, not for crowds). */
+  ROOMS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(3),
+  ROOMS_PER_DAY_PER_DEVICE: z.coerce.number().int().positive().default(10),
+  /** Wrong PINs that close a private room for good. */
+  ROOM_PIN_TRIES: z.coerce.number().int().positive().default(5),
+  /**
+   * Wrong PINs one browser may enter per hour, across all private rooms. Only wrong PINs count: a creator
+   * whose phone reconnects many times while waiting must not run into a limit.
+   */
+  ROOM_BAD_PINS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(10),
   SEARCHES_PER_MINUTE_PER_IP: z.coerce.number().int().positive().default(600),
   REPORTS_PER_HOUR_PER_DEVICE: z.coerce.number().int().positive().default(5),
   REPORTS_PER_HOUR_PER_IP: z.coerce.number().int().positive().default(60),
@@ -109,6 +136,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (cfg.IP_HASH_SECRET.startsWith('dev-only') || cfg.SESSION_SECRET.startsWith('dev-only')) {
       throw new Error('IP_HASH_SECRET and SESSION_SECRET must be set to long random values in production');
     }
+    if (cfg.AUTH_DEV_LOGIN) throw new Error('AUTH_DEV_LOGIN is for local testing only and cannot be used in production');
     if (cfg.IP_HASH_SECRET === cfg.SESSION_SECRET) {
       throw new Error('IP_HASH_SECRET and SESSION_SECRET must be different');
     }

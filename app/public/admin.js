@@ -50,7 +50,7 @@ function idChip(kind, id) {
     className: `id-chip ${kind === 'ip' ? 'ip' : 'device'}`,
     title: `${label} ${id}\nClick to copy`,
     onclick: () => navigator.clipboard?.writeText(id).then(() => toast(`${label} id copied`)),
-  }, el('span', { className: 'id-kind', textContent: kind === 'ip' ? '🌐 IP' : '📱 Device' }), el('code', { textContent: id.slice(0, 8) }));
+  }, el('span', { className: 'id-kind', textContent: kind === 'ip' ? 'IP' : 'DEV' }), el('code', { textContent: id.slice(0, 8) }));
 }
 
 function remaining(until) {
@@ -89,7 +89,8 @@ const caseOpen = (r) => r.status === 'open' || (r.appeals || []).some((a) => a.s
 function caseRow(r, onOpen) {
   const appealed = (r.appeals || []).some((a) => a.status === 'open');
   const lastReported = [...r.transcript].reverse().find((l) => l.by === 'reported');
-  const snippet = r.details ? `Reporter: “${r.details}”` : lastReported ? `Said: “${lastReported.text}”` : 'No messages were exchanged.';
+  // Automatic reports carry what was detected, not words from a person.
+  const snippet = r.details ? (r.source === 'filter' ? `Detected: ${r.details.replace(/^Automatic: /, '')}` : `Reporter: “${r.details}”`) : lastReported ? `Said: “${lastReported.text}”` : 'No messages were exchanged.';
   return el('div', { className: `case-row ${r.priority}` },
     el('div', { className: 'case-main' },
       el('div', { className: 'pills' },
@@ -97,7 +98,8 @@ function caseRow(r, onOpen) {
         appealed ? el('span', { className: 'pill appealed', textContent: '⚖️ Appealed' }) : null,
         r.distinctReporters24h > 1 ? el('span', { className: 'pill', textContent: `${r.distinctReporters24h} reporters` }) : null,
         r.history?.length ? el('span', { className: 'pill repeat', textContent: `↻ ${r.history.length} earlier report${r.history.length > 1 ? 's' : ''}` }) : null,
-        r.source === 'filter' ? el('span', { className: 'pill', textContent: 'auto-filter' }) : null),
+        r.source === 'filter' ? el('span', { className: 'pill', textContent: 'auto-filter' }) : null,
+        r.privateChat ? el('span', { className: 'pill', textContent: 'private chat' }) : null),
       el('div', { className: 'case-snippet', textContent: snippet }),
       el('div', { className: 'appeal-meta muted' }, idChip('device', r.reportedDevice), el('span', { textContent: `${when(r.createdAt)} · ${r.autoAction}` }))),
     el('div', { className: 'actions' }, btn('Open case', 'btn-primary', onOpen)));
@@ -115,6 +117,7 @@ function reportView(r, actions = null) {
         reasonPill(r),
         el('span', { className: 'pill', textContent: `${r.distinctReporters24h} reporter(s) / 24h` }),
         el('span', { className: 'pill', textContent: r.source === 'filter' ? 'auto-filter' : 'user report' }),
+        r.privateChat ? el('span', { className: 'pill', textContent: 'private chat', title: 'From a private chat link, not a random match' }) : null,
         status,
         el('span', { className: 'muted', textContent: when(r.createdAt) })),
       el('div', { className: 'who-ids' },
@@ -123,8 +126,9 @@ function reportView(r, actions = null) {
       ? el('div', { className: 'case-warning', textContent: '⚠️ Child-safety / illegal case. If there is sexual content involving a minor: ban permanently, do not dismiss, and follow Runbook 3.5 (preserve evidence, report to the authorities).' })
       : null,
     section('What happened',
-      r.details ? el('p', { className: 'quote', textContent: `Reporter wrote: “${r.details}”` }) : null,
+      r.details ? el('p', { className: 'quote', textContent: r.source === 'filter' ? `Detected automatically: ${r.details.replace(/^Automatic: /, '')}` : `Reporter wrote: “${r.details}”` }) : null,
       r.reportedNote ? el('p', { className: 'quote', textContent: `Reported user's note to strangers: “${r.reportedNote}”` }) : null,
+      r.reportedGender || r.reportedCountry ? el('p', { className: 'muted', textContent: `Reported user said they are: ${[{ f: 'woman', m: 'man', x: 'other' }[r.reportedGender], r.reportedCountry].filter(Boolean).join(' · ')}` }) : null,
       transcriptView(r)),
     section('What the system did',
       el('p', { className: 'muted', textContent: `${r.autoAction}${r.pairBlocked ? ' · these two are not matched again for 24h' : ''}` })),
@@ -211,7 +215,8 @@ function columnChart(days, key) {
   const values = days.map((d) => Number(d[key] ?? 0));
   const rawMax = Math.max(1, ...values);
   const step = Math.pow(10, Math.floor(Math.log10(rawMax)));
-  const max = Math.ceil(rawMax / step) * step || 1;
+  let max = Math.ceil(rawMax / step) * step || 1;
+  if (max % 2) max += 1; // the middle grid line must be a whole number (no "1, 1" axis)
   const slot = (W - L - R) / values.length;
   const bw = Math.min(24, slot * 0.6);
   const y = (v) => T + (H - T - B) * (1 - v / max);
@@ -286,6 +291,7 @@ async function loadOverview() {
 
   // Live
   $('liveOnline').textContent = fmt(o.online);
+  $('sysOnline').textContent = fmt(o.online);
   $('liveQueue').textContent = `${fmt(o.queue.random)} waiting for a match`;
   $('liveUpdated').textContent = `updated ${new Date().toLocaleTimeString()}`;
 
@@ -308,9 +314,11 @@ async function loadOverview() {
   // Today
   $('kpis').replaceChildren(
     statTile({ label: 'Visitors', value: today.visitors, prev: yesterday.visitors, series: series('visitors'), help: METRICS.visitors.help }),
+    statTile({ label: 'Searches', value: today.searches, prev: yesterday.searches, series: series('searches'), help: METRICS.searches.help }),
     statTile({ label: 'Chats', value: today.matches, prev: yesterday.matches, series: series('matches'), help: METRICS.matches.help }),
     statTile({ label: 'Messages', value: today.messages, prev: yesterday.messages, series: series('messages'), help: METRICS.messages.help }),
     statTile({ label: 'Match rate', value: Math.round(rate(today.matches, today.searches)), prev: Math.round(rate(yesterday.matches, yesterday.searches)), suffix: '%', series: days.map((d) => rate(d.matches, d.searches)), help: 'Chats ÷ searches. Low = people wait or give up.' }),
+    statTile({ label: 'Women', value: Math.round(rate(today.byGender?.f ?? 0, today.searches)), prev: Math.round(rate(yesterday.byGender?.f ?? 0, yesterday.searches)), suffix: '%', series: days.map((d) => rate(d.byGender?.f ?? 0, d.searches)), help: `Share of searches by people who said "woman". Today: ${fmt(today.byGender?.f ?? 0)} women · ${fmt(today.byGender?.m ?? 0)} men · ${fmt(today.byGender?.x ?? 0)} other · ${fmt(today.byGender?.u ?? 0)} not said` }),
     statTile({ label: 'Reports', value: today.reports, prev: yesterday.reports, series: series('reports'), onClick: () => openTab('reports'), help: 'Open the Reports tab' }),
     statTile({ label: 'Reports / 100 chats', value: Number(rate(today.reports, today.matches).toFixed(1)), prev: Number(rate(yesterday.reports, yesterday.matches).toFixed(1)), series: days.map((d) => rate(d.reports, d.matches)), help: 'Safety health. Rising = more abuse or a spam wave.' }),
   );
@@ -496,6 +504,7 @@ function logout(message) {
   token = '';
   sessionStorage.removeItem('adminToken');
   $('tabs').hidden = true;
+  document.body.classList.remove('authed');
   document.querySelectorAll('.tab').forEach((t) => t.classList.add('hidden'));
   $('login').classList.remove('hidden');
 }
@@ -508,6 +517,7 @@ async function login() {
     sessionStorage.setItem('adminToken', token);
     $('login').classList.add('hidden');
     $('tabs').hidden = false;
+    document.body.classList.add('authed');
     openTab('overview');
     refreshBadges();
   } catch {
@@ -517,12 +527,17 @@ async function login() {
 
 /** The red counters on the Reports and Appeals tabs. */
 function refreshBadges() {
-  api('/overview').then((o) => { $('appealCount').textContent = o.openAppeals || ''; }).catch(() => {});
+  api('/overview').then((o) => { $('appealCount').textContent = o.openAppeals || ''; $('sysOnline').textContent = fmt(o.online); }).catch(() => {});
   api('/reports').then((r) => { $('reportCount').textContent = r.length || ''; }).catch(() => {});
 }
 
 $('login').addEventListener('submit', (e) => { e.preventDefault(); token = $('token').value.trim(); login(); });
 $('logout').addEventListener('click', logout);
+$('themeBtn').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('theme', JSON.stringify(next)); } catch { /* private mode */ }
+});
 document.querySelectorAll('#tabs [data-tab]').forEach((b) => b.addEventListener('click', () => openTab(b.dataset.tab)));
 setInterval(() => {
   if (!token || document.hidden || $('reportDialog').open) return;

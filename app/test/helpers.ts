@@ -65,24 +65,34 @@ export async function getPass(port: number, ip: string, device?: string): Promis
 export const deviceId = (token: string) => token.slice(0, token.indexOf('.'));
 
 export const clients: Socket[] = [];
-export type TestClient = Socket & { ip: string; device: string };
-/** A browser: its own IP unless given, and its own device unless a device token is given. */
-export async function client(port: number, ip = nextIp(), device?: string): Promise<TestClient> {
+/** What the server says about this tab's chat seat right after connecting. */
+export interface SeatInfo {
+  token: string;
+  resumed: boolean;
+  chat?: { note: string; gender: string; country: string; lines: { mine: boolean; text: string; ts: number }[] };
+}
+export type TestClient = Socket & { ip: string; device: string; seat: Promise<SeatInfo> };
+/**
+ * A browser: its own IP unless given, and its own device unless a device token is given.
+ * `auth` adds handshake fields, e.g. a resume token to come back to a chat.
+ */
+export async function client(port: number, ip = nextIp(), device?: string, auth: Record<string, unknown> = {}): Promise<TestClient> {
   const sess = await getSession(port, ip, device);
   const pass = sess.pass;
   const s = ioClient(`http://127.0.0.1:${port}`, {
     transports: ['websocket'],
-    auth: { pass },
+    auth: { pass, ...auth },
     extraHeaders: { 'x-forwarded-for': ip },
     forceNew: true,
     reconnection: false,
   });
   clients.push(s);
+  const seat = new Promise<SeatInfo>((resolve) => s.once('session', resolve));
   await new Promise<void>((resolve, reject) => {
     s.once('connect', () => resolve());
     s.once('connect_error', reject);
   });
-  return Object.assign(s, { ip, device: sess.device });
+  return Object.assign(s, { ip, device: sess.device, seat });
 }
 export function closeClients(): void {
   for (const c of clients.splice(0)) c.close();

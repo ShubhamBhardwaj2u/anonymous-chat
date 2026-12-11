@@ -1,6 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
-import { LEAVE, SEARCH } from './lua.js';
+import { LEAVE, ROOM_JOIN, ROOM_LEAVE, SEARCH } from './lua.js';
+import type { Gender, Profile } from './profile.js';
+
+export interface Account {
+  id: string;
+  created: number;
+  plusUntil: number;
+}
+
+/** Plus = paid (or free during the beta, while PLUS_FREE_WITH_ACCOUNT is on). */
+export function hasPlus(a: Account | null, cfg: { PLUS_FREE_WITH_ACCOUNT: boolean }): boolean {
+  return Boolean(a && (cfg.PLUS_FREE_WITH_ACCOUNT || a.plusUntil > Date.now()));
+}
+
+/** What a user shows strangers at match time. */
+export interface Intro extends Pick<Profile, 'gender' | 'country'> {
+  note: string;
+}
 
 export type SessionState = 'IDLE' | 'SEARCHING' | 'CONNECTED';
 
@@ -12,6 +29,10 @@ export interface Session {
   partner?: string;
   chat?: string;
   since?: number;
+  /** The connection currently holding this seat (socket id). */
+  conn: string;
+  /** When its connection dropped, while it may still come back (0 = here). */
+  away: number;
 }
 
 export type SearchResult =
@@ -19,6 +40,16 @@ export type SearchResult =
   | { kind: 'invalid' }
   | { kind: 'queued' }
   | { kind: 'matched'; partner: string; chatId: string; common: string[] };
+
+export type RoomJoinResult =
+  | { kind: 'missing' | 'invalid' | 'gone' | 'blocked' | 'waiting' }
+  | { kind: 'full'; chatId: string }
+  | { kind: 'bad_pin'; triesLeft: number }
+  | { kind: 'locked'; waiting: string }
+  | { kind: 'matched'; partner: string; chatId: string };
+
+/** An unused private room link stops working after this. */
+export const ROOM_TTL = 24 * 3600;
 
 export type LeaveResult =
   | { kind: 'none' }
@@ -71,6 +102,10 @@ export interface Report {
   resolution?: string;
   /** The note the reported user showed strangers in that chat (their "about me" line). */
   reportedNote?: string;
+  reportedGender?: Gender;
+  reportedCountry?: string;
+  /** The chat was a private one (a room link), not a random match. */
+  privateChat?: boolean;
   /** Appeals filed by the reported user against the ban this report caused. */
   appealIds?: string[];
 }
@@ -111,9 +146,19 @@ export class Store {
 
   // ---------------------------------------------------------------- sessions
 
-  async createSession(sid: string, ip: string, dev: string): Promise<void> {
+  async createSession(sid: string, ip: string, dev: string, conn = sid): Promise<void> {
     const key = this.k('sess', sid);
-    await this.redis.multi().hset(key, { state: 'IDLE', ip, dev, tags: '' }).expire(key, SESSION_TTL).exec();
+    await this.redis.multi().hset(key, { state: 'IDLE', ip, dev, tags: '', conn }).hdel(key, 'away').expire(key, SESSION_TTL).exec();
+  }
+
+  /** A new connection of the same tab takes the seat back (clears "away"). */
+  async takeSeat(sid: string, conn: string): Promise<void> {
+    const key = this.k('sess', sid);
+    await this.redis.multi().hset(key, 'conn', conn).hdel(key, 'away').expire(key, SESSION_TTL).exec();
+  }
+
+  async markAway(sid: string): Promise<void> {
+    await this.redis.hset(this.k('sess', sid), 'away', Date.now());
   }
 
   async touchSession(sid: string): Promise<void> {
@@ -131,6 +176,8 @@ export class Store {
       partner: h.partner || undefined,
       chat: h.chat || undefined,
       since: h.since ? Number(h.since) : undefined,
+      conn: h.conn || sid,
+      away: Number(h.away || 0),
     };
   }
 
@@ -145,9 +192,31 @@ export class Store {
     return (await this.redis.hget(this.k('sess', sid), 'note')) ?? '';
   }
 
-  /** Keeps both notes with the chat, so a report shows what the reported user wrote about themselves. */
-  async setChatNotes(chatId: string, noteA: string, noteB: string): Promise<void> {
-    await this.redis.hset(this.k('chat', chatId), 'noteA', noteA, 'noteB', noteB);
+  /** Gender/country shown to the next stranger ('' = not said). */
+  async setProfile(sid: string, p: Profile): Promise<void> {
+    await this.redis.hset(this.k('sess', sid), 'gender', p.gender, 'country', p.country, 'want', p.want, 'only', p.only ? '1' : '', 'safe', p.safe ? '1' : '');
+  }
+
+  /** Safe mode on/off, without touching the rest of the profile (private chats, or a mid-chat change). */
+  async setSafe(sid: string, on: boolean): Promise<void> {
+    const key = this.k('sess', sid);
+    if (await this.redis.exists(key)) await this.redis.hset(key, 'safe', on ? '1' : '');
+  }
+
+  async isSafe(sid: string): Promise<boolean> {
+    return (await this.redis.hget(this.k('sess', sid), 'safe')) === '1';
+  }
+
+  /** What this socket shows to strangers: note, gender and country. */
+  async getIntro(sid: string): Promise<Intro> {
+    const [note, gender, country] = await this.redis.hmget(this.k('sess', sid), 'note', 'gender', 'country');
+    return { note: note ?? '', gender: (gender ?? '') as Gender, country: country ?? '' };
+  }
+
+  /** Keeps both intros with the chat, so a report shows what the reported user said about themselves. */
+  async setChatIntros(chatId: string, a: Intro, b: Intro): Promise<void> {
+    await this.redis.hset(this.k('chat', chatId),
+      'noteA', a.note, 'noteB', b.note, 'genderA', a.gender, 'genderB', b.gender, 'countryA', a.country, 'countryB', b.country);
   }
 
   async deleteSession(sid: string): Promise<void> {
@@ -156,7 +225,7 @@ export class Store {
 
   async search(
     sid: string,
-    opts: { mode: 'start' | 'retry'; allowRandom: boolean; allowSameDevice: boolean; tags: string[] },
+    opts: { mode: 'start' | 'retry'; allowRandom: boolean; allowSameDevice: boolean; tags: string[]; strictMs?: number; fairCap?: number },
   ): Promise<SearchResult> {
     const chatId = randomUUID();
     const res = (await this.redis.eval(
@@ -170,6 +239,8 @@ export class Store {
       opts.allowSameDevice ? '1' : '0',
       chatId,
       opts.tags.join(','),
+      opts.strictMs ?? 0,
+      opts.fairCap ?? 0,
     )) as string[];
     if (res[0] === 'matched') {
       return { kind: 'matched', partner: res[1]!, chatId, common: res[2] ? res[2].split(',') : [] };
@@ -189,15 +260,49 @@ export class Store {
     return { kind: 'none' };
   }
 
+  // ----------------------------------------------------------- private rooms
+
+  /** A new private room (two seats, one chat). The id is the secret in the link: 128 random bits. */
+  /** @param pin a keyed hash of the room's PIN (see pinHash) */
+  async createRoom(dev: string, id: string, pin: string): Promise<void> {
+    const key = this.k('room', id);
+    await this.redis.multi().hset(key, { devA: dev, waiting: '', created: Date.now(), pin }).expire(key, ROOM_TTL).exec();
+  }
+
+  /** @param pin a keyed hash of the PIN the joiner typed */
+  async joinRoom(sid: string, roomId: string, allowSameDevice: boolean, pin: string, pinTries: number): Promise<RoomJoinResult> {
+    const chatId = randomUUID();
+    const res = (await this.redis.eval(ROOM_JOIN, 0, this.prefix, sid, Date.now(), roomId, chatId, allowSameDevice ? '1' : '0', pin, pinTries)) as string[];
+    if (res[0] === 'matched') return { kind: 'matched', partner: res[1]!, chatId };
+    if (res[0] === 'full') return { kind: 'full', chatId: res[1] ?? '' };
+    if (res[0] === 'bad_pin') return { kind: 'bad_pin', triesLeft: Number(res[1]) };
+    if (res[0] === 'locked') return { kind: 'locked', waiting: res[1] ?? '' };
+    return { kind: res[0] as 'missing' | 'invalid' | 'gone' | 'blocked' | 'waiting' };
+  }
+
+  /** Stop waiting in a room; `close` deletes the room for both people. Returns the room id, if any. */
+  async leaveRoom(sid: string, close = false): Promise<string | null> {
+    const res = (await this.redis.eval(ROOM_LEAVE, 0, this.prefix, sid, close ? '1' : '0')) as string[];
+    return res[0] === 'left' ? res[1]! : null;
+  }
+
+  async roomExists(roomId: string): Promise<boolean> {
+    return (await this.redis.exists(this.k('room', roomId))) === 1;
+  }
+
+  async isRoomChat(chatId: string): Promise<boolean> {
+    return Boolean(await this.redis.hget(this.k('chat', chatId), 'room'));
+  }
+
   // -------------------------------------------------------------- transcripts
 
-  async appendTranscript(chatId: string, from: string, text: string, ttlSeconds: number): Promise<void> {
+  async appendTranscript(chatId: string, from: string, text: string, ttlSeconds: number, ts = Date.now()): Promise<void> {
     const key = this.k('tx', chatId);
     await this.redis
       .multi()
       // chat-level activity, so someone who is only reading is not treated as idle
-      .hset(this.k('chat', chatId), 'last', Date.now())
-      .rpush(key, JSON.stringify({ from, text, ts: Date.now() }))
+      .hset(this.k('chat', chatId), 'last', ts)
+      .rpush(key, JSON.stringify({ from, text, ts }))
       .ltrim(key, -TRANSCRIPT_MAX, -1)
       .expire(key, ttlSeconds)
       .exec();
@@ -212,7 +317,13 @@ export class Store {
     devB: string;
     noteA: string;
     noteB: string;
+    genderA: Gender;
+    genderB: Gender;
+    countryA: string;
+    countryB: string;
     last: number;
+    /** The chat came from a private room link. */
+    room: boolean;
   } | null> {
     const h = await this.redis.hgetall(this.k('chat', chatId));
     if (!h.a || !h.b) return null;
@@ -225,7 +336,12 @@ export class Store {
       devB: h.devB ?? '',
       noteA: h.noteA ?? '',
       noteB: h.noteB ?? '',
+      genderA: (h.genderA ?? '') as Gender,
+      genderB: (h.genderB ?? '') as Gender,
+      countryA: h.countryA ?? '',
+      countryB: h.countryB ?? '',
       last: Number(h.last ?? h.start ?? 0),
+      room: Boolean(h.room),
     };
   }
 
@@ -362,6 +478,11 @@ export class Store {
       .zcard(key)
       .exec();
     return Number(res?.[3]?.[1] ?? 1);
+  }
+
+  /** Whether anyone reported this device in the last 24h (such a device may not open private chats). */
+  async reportedRecently(dev: string): Promise<boolean> {
+    return (await this.redis.zcount(this.k('reported', dev), Date.now() - DAY * 1000, '+inf')) > 0;
   }
 
   /** A dismissed report no longer counts toward the reported device's escalation. */
@@ -549,13 +670,37 @@ export class Store {
     await this.redis.hdel(this.k('nodes'), nodeId);
   }
 
+  // ----------------------------------------------------------------- accounts
+  // An account holds no personal data: an id derived from the sign-in provider's id, when it
+  // was created, and until when it has Plus. Deleting it removes everything.
+
+  async ensureAccount(id: string): Promise<Account> {
+    const key = this.k('acct', id);
+    await this.redis.hsetnx(key, 'created', Date.now());
+    return (await this.getAccount(id))!;
+  }
+
+  async getAccount(id: string): Promise<Account | null> {
+    const h = await this.redis.hgetall(this.k('acct', id));
+    if (!h.created) return null;
+    return { id, created: Number(h.created), plusUntil: Number(h.plusUntil ?? 0) };
+  }
+
+  async setPlusUntil(id: string, until: number): Promise<void> {
+    await this.redis.hset(this.k('acct', id), 'plusUntil', until);
+  }
+
+  async deleteAccount(id: string): Promise<void> {
+    await this.redis.del(this.k('acct', id));
+  }
+
   // -------------------------------------------------------------------- stats
 
   private today(offsetDays = 0): string {
     return new Date(Date.now() - offsetDays * DAY * 1000).toISOString().slice(0, 10);
   }
 
-  async stat(field: 'matches' | 'messages' | 'reports' | 'bans' | 'searches', by = 1): Promise<void> {
+  async stat(field: 'matches' | 'messages' | 'reports' | 'bans' | 'searches' | `searches_${'f' | 'm' | 'x' | 'u'}`, by = 1): Promise<void> {
     const key = this.k('stats', this.today());
     await this.redis.multi().hincrby(key, field, by).expire(key, 400 * DAY).exec();
   }
@@ -582,6 +727,8 @@ export class Store {
         messages: Number(h.messages ?? 0),
         reports: Number(h.reports ?? 0),
         bans: Number(h.bans ?? 0),
+        // Searches by stated gender: women, men, other, unsaid.
+        byGender: { f: Number(h.searches_f ?? 0), m: Number(h.searches_m ?? 0), x: Number(h.searches_x ?? 0), u: Number(h.searches_u ?? 0) },
       });
     }
     return out;

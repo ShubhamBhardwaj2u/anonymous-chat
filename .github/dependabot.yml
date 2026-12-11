@@ -1,3 +1,5 @@
+# Dependency updates arrive as a few grouped pull requests instead of one branch per package.
+# Major npm updates stay separate: they are the ones that can break the app.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -7,10 +9,16 @@ updates:
       minor-and-patch: { update-types: [minor, patch] }
   - package-ecosystem: docker
     directory: /app
-    schedule: { interval: weekly }
+    schedule: { interval: monthly }
+    groups:
+      app-image: { patterns: ["*"] }
   - package-ecosystem: docker-compose
     directory: /deploy
     schedule: { interval: monthly }
+    groups:
+      compose-images: { patterns: ["*"] }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
+    groups:
+      actions: { patterns: ["*"] }

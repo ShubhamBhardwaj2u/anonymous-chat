@@ -12,21 +12,28 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/admin"><img src="/favicon.svg" alt="" width="26" height="26"><span>Anonymous<b>Chat</b> · Admin</span></a>
-    <nav class="tabs" id="tabs" hidden>
-      <button data-tab="overview" class="active">Overview</button>
-      <button data-tab="reports">Reports <span id="reportCount" class="badge"></span></button>
-      <button data-tab="appeals">Appeals <span id="appealCount" class="badge"></span></button>
-      <button data-tab="bans">Bans</button>
-      <button data-tab="feedback">Feedback</button>
-      <button id="logout" class="ghost">Log out</button>
-    </nav>
+    <a class="brand" href="/admin"><img src="/favicon.svg" alt="" width="24" height="24"><span>Anonymous<b>Chat</b></span><span class="console-tag">Console</span></a>
+    <div class="topbar-right">
+      <span class="sys-live" id="sysLive" title="People online now"><span class="live-dot" aria-hidden="true"></span><span id="sysOnline">–</span><span class="sys-word"> online</span></span>
+      <button id="themeBtn" class="icon-btn" type="button" title="Light / dark" aria-label="Switch light or dark theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button>
+      <button id="logout" class="icon-btn" type="button" title="Log out" aria-label="Log out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8M7.5 6.5a7 7 0 1 0 9 0"/></svg></button>
+    </div>
   </header>
+  <nav class="tabs" id="tabs" hidden aria-label="Sections">
+    <button data-tab="overview" class="active">Overview</button>
+    <button data-tab="reports">Reports <span id="reportCount" class="badge"></span></button>
+    <button data-tab="appeals">Appeals <span id="appealCount" class="badge"></span></button>
+    <button data-tab="bans">Bans</button>
+    <button data-tab="feedback">Feedback</button>
+  </nav>
 
   <main class="admin">
     <form id="login" class="card login">
-      <h2>Moderator login</h2>
-      <input id="token" type="password" placeholder="Admin token" autocomplete="current-password" required>
+      <span class="login-mark" aria-hidden="true"><img src="/favicon.svg" alt="" width="28" height="28"></span>
+      <h2>Moderator console</h2>
+      <p class="muted login-sub">Paste the admin token to continue.</p>
+      <label class="kicker" for="token">Admin token</label>
+      <input id="token" type="password" placeholder="••••••••••••••••" autocomplete="current-password" required>
       <button class="btn btn-primary">Log in</button>
       <p id="loginError" class="error hidden">Wrong token.</p>
     </form>
@@ -34,20 +41,20 @@
     <section id="overview" class="tab hidden">
       <div class="dash-top">
         <div class="card live">
-          <div class="live-head"><span class="live-dot" aria-hidden="true"></span> Live</div>
+          <div class="kicker live-head"><span class="live-dot" aria-hidden="true"></span> Live</div>
           <b id="liveOnline" class="hero">0</b>
-          <span>people online now</span>
+          <span class="hero-sub">people online now</span>
           <small class="muted" id="liveQueue"></small>
           <small class="muted" id="liveUpdated"></small>
         </div>
         <div class="card attention-card">
-          <h3>Needs attention</h3>
+          <h3 class="kicker">Needs attention</h3>
           <div id="attention" class="attention"></div>
           <div id="topCases"></div>
         </div>
       </div>
 
-      <h3 class="dash-h">Today so far <span class="muted small">(UTC day)</span></h3>
+      <h3 class="dash-h kicker">Today so far <span class="muted">· UTC day</span></h3>
       <div class="tiles" id="kpis"></div>
 
       <div class="card trend">
@@ -85,7 +92,7 @@
     </section>
   </main>
   <dialog id="reportDialog" class="report-dialog">
-    <form method="dialog" class="dialog-close"><span id="caseProgress" class="muted"></span><button class="btn" aria-label="Close">✕ Close</button></form>
+    <form method="dialog" class="dialog-close"><span id="caseProgress" class="muted"></span><button class="icon-btn" aria-label="Close">✕</button></form>
     <div id="reportDialogBody"></div>
   </dialog>
   <div id="toasts" class="toasts"></div>

@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const els = {
   home: $('home'), chat: $('chat'), banned: $('banned'),
-  online: $('onlineCount'), status: $('statusText'), messages: $('messages'), typing: $('typing'),
+  online: $('onlineCount'), status: $('statusText'), messages: $('messages'), typing: $('typing'), typingText: $('typingText'),
   input: $('input'), send: $('sendBtn'), skip: $('skipBtn'), report: $('reportBtn'), composer: $('composer'),
   note: $('noteInput'), noteCount: $('noteCount'), noteError: $('noteError'),
   genderSeg: $('genderSeg'), country: $('countrySelect'),
@@ -215,9 +215,10 @@ function setPhase(p) {
   els.report.classList.toggle('hidden', !chatting);
   resetSkip();
   if (!chatting) hideTyping();
+  if (p === 'searching') showFinding();
+  else hideFinding();
   if (p === 'searching') {
-    els.status.replaceChildren(Object.assign(document.createElement('span'), { className: 'spinner' }),
-      searchingText());
+    els.status.textContent = searchingText(); // the pulse in the middle shows it is working
   } else if (p === 'chatting') {
     els.status.textContent = inRoomChat ? '🔒 Private chat' : 'Connected to a stranger';
   } else if (p === 'room') {
@@ -227,6 +228,61 @@ function setPhase(p) {
   } else if (p === 'ended') {
     els.status.textContent = 'Chat ended';
   }
+}
+
+/*
+ * The searching screen: a calm pulse in the middle of the chat area while we look for someone, the
+ * search in words, and a hint that changes with the wait. Motion stops for people who ask for less
+ * of it (prefers-reduced-motion).
+ */
+const TIPS = [
+  'A question is the easiest way to start.',
+  'Never share your phone number, address or socials.',
+  'Not a good chat? Skip any time.',
+  'Report anyone who makes you uncomfortable.',
+  'Add interests to meet people who like the same things.',
+];
+let findingTimer = null;
+function pulse(cls = '') {
+  const d = document.createElement('div');
+  d.className = `pulse ${cls}`.trim();
+  d.setAttribute('aria-hidden', 'true');
+  d.innerHTML = '<i></i><i></i><i></i><b></b>';
+  return d;
+}
+function showFinding() {
+  let f = els.messages.querySelector('.finding');
+  if (!f) {
+    f = document.createElement('div');
+    f.className = 'finding';
+    f.setAttribute('role', 'status');
+    const title = document.createElement('p');
+    title.className = 'finding-title';
+    const hint = document.createElement('p');
+    hint.className = 'finding-hint';
+    const tip = document.createElement('p');
+    tip.className = 'finding-tip';
+    f.append(pulse(), title, hint, tip);
+    els.messages.append(f);
+  }
+  f.querySelector('.finding-title').textContent = searchingText();
+  const started = Date.now();
+  let n = Math.floor(Math.random() * TIPS.length);
+  const tick = () => {
+    const secs = (Date.now() - started) / 1000;
+    f.querySelector('.finding-hint').textContent = secs < 12 ? 'This usually takes a few seconds'
+      : secs < 40 ? 'Still looking… hang on' : 'Quiet right now. Keep this open, or try again later';
+    const tip = f.querySelector('.finding-tip');
+    tip.classList.remove('show');
+    setTimeout(() => { tip.textContent = `💡 ${TIPS[n++ % TIPS.length]}`; tip.classList.add('show'); }, 250);
+  };
+  clearInterval(findingTimer);
+  tick();
+  findingTimer = setInterval(tick, 6000);
+}
+function hideFinding() {
+  clearInterval(findingTimer);
+  els.messages.querySelector('.finding')?.remove();
 }
 
 function resetSkip() {
@@ -450,6 +506,8 @@ function connect() {
     sys((safeOn() ? '🛡️ Safe mode on · Don\'t share personal info' : '🛡️ Don\'t share personal info') + esc, { small: true });
     scrollDown(true);
     beep(880);
+    // A short buzz on phones says "someone's here" even when you looked away (Android only; iOS ignores it).
+    if (touch && !document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches) navigator.vibrate?.(40);
     if (document.hidden) setUnread(unread + 1);
     if (!matchMedia('(pointer: coarse)').matches) els.input.focus();
   });
@@ -765,8 +823,8 @@ function roomCard({ id, mine, pin }) {
       card.append(box);
     }
   }
-  const wait = mk('p', 'room-wait');
-  wait.append(Object.assign(document.createElement('span'), { className: 'spinner' }), mine ? 'Waiting for your friend to open it…' : 'Waiting for the person who invited you…');
+  const wait = mk('div', 'room-wait');
+  wait.append(pulse('small'), mk('span', '', mine ? 'Waiting for your friend to open it…' : 'Waiting for the person who invited you…'));
   card.append(wait, mk('p', 'tiny muted', 'You can leave to share them. The chat starts when they join.'), safetyLine());
   const cancel = mk('button', 'btn btn-quiet', 'Cancel');
   cancel.type = 'button';
@@ -910,6 +968,7 @@ function sendMessage() {
 }
 
 function showTyping() {
+  els.typingText.textContent = inRoomChat ? 'Typing…' : 'Stranger is typing';
   els.typing.classList.remove('hidden');
   clearTimeout(typingHide);
   typingHide = setTimeout(hideTyping, 6000);

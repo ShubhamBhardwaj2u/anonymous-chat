@@ -15,6 +15,8 @@ Collected while building and testing v2. Fix in the next round.
 ## Chat experience
 7. ✅ **Reporting after your own skip is impossible.** Skipping starts the next search right away, which clears the screen and the "Report" button for the previous chat.
 8. ✅ **Readers get disconnected.** The 10-minute idle timer only resets when you type or send. Someone only reading a long conversation gets kicked. It should also reset when the partner sends.
+- ✅ **Motion and polish (2026-12-11).** The search screen shows a coral pulse (rippling rings, breathing dot) with a hint that changes with the wait and rotating safety tips. The private-room waiting card has a small pulse. Phones buzz briefly on a match (Android). Private chats say "Typing…" instead of "Stranger is typing". Everything stays still for people who turn on reduced motion.
+- Ideas for more polish: a soft sound/visual on a new message while scrolled up ("↓ New message" chip), a gentle confetti-free "Connected" moment, skeleton loading on the admin pages.
 9. A user whose network changes (e.g. Wi-Fi to mobile data) gets a new IP. With Turnstile on, they see the age gate again mid-session.
 
 ## Developer experience (found while testing on Windows)

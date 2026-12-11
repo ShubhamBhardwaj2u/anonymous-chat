@@ -118,6 +118,28 @@ describe.skipIf(!pw)('in a real browser', () => {
     await expect.poll(() => b.locator('#messages').innerText()).toContain('Report them');
   });
 
+  it('searching shows a pulse with a hint and a tip, which go away on a match or Stop', async () => {
+    await start();
+    const a = await stranger();
+    await startChat(a);
+    await a.waitForSelector('.finding .pulse');
+    expect(await a.locator('.finding-title').innerText()).toMatch(/Looking for/);
+    expect(await a.locator('.finding-hint').innerText()).toBe('This usually takes a few seconds');
+    await expect.poll(() => a.locator('.finding-tip').innerText()).toMatch(/^💡 /);
+    // Stop removes it.
+    await a.click('#skipBtn');
+    await expect.poll(() => a.locator('.finding').count()).toBe(0);
+    // A match replaces it with the chat.
+    await a.click('#skipBtn');
+    await a.waitForSelector('.finding');
+    const b = await stranger();
+    await startChat(b);
+    await a.waitForSelector('#input:not([disabled])');
+    expect(await a.locator('.finding').count()).toBe(0);
+    expect(await b.locator('.finding').count()).toBe(0);
+    expect(await a.locator('.intro').count()).toBe(1);
+  });
+
   it('report → moderator bans → user appeals → moderator accepts → user can chat again', async () => {
     await start();
     const { a, b } = await pairUp();
@@ -342,6 +364,19 @@ describe.skipIf(!pw)('in a real browser', () => {
     late.on('pageerror', (e: Error) => errors.push(e.message));
     await joinRoom(late, link, pin);
     await expect.poll(() => late.locator('#messages').innerText()).toContain('has ended or expired');
+  });
+
+  it('private chat: the waiting card pulses, and typing says "Typing…" (not "Stranger")', async () => {
+    await start();
+    const host = await stranger();
+    const { link, pin } = await createRoom(host);
+    expect(await host.locator('.room-wait .pulse.small').count()).toBe(1);
+    expect(await host.locator('.finding').count()).toBe(0); // the search screen is for random chats
+    const friend = await stranger();
+    await joinRoom(friend, link, pin);
+    await host.waitForSelector('#input:not([disabled])');
+    await friend.fill('#input', 'hel');
+    await expect.poll(() => host.locator('#typingText').innerText()).toBe('Typing…');
   });
 
   it('private chat: too many wrong PINs close it, and each side is told what happened', async () => {

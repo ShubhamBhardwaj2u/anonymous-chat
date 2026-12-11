@@ -476,3 +476,28 @@ body.in-chat .chat { height: auto; flex: 1; }
 .room-pin-error { color: var(--danger); font-size: 13px; font-weight: 600; min-height: 0; }
 .room-pin-error:empty { display: none; }
 .room-safety { max-width: 340px; }
+
+/* Searching: a calm pulse in the middle of the chat area (rings ripple out from a breathing dot). */
+.finding { margin: auto 0; align-self: center; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 24px 16px; max-width: 340px; }
+.finding-title { margin: 22px 0 0; font-size: 17px; font-weight: 650; letter-spacing: -.01em; color: var(--text); }
+.finding-hint { margin: 0; font-size: 13.5px; color: var(--muted); }
+.finding-tip { margin: 18px 0 0; min-height: 2.6em; font-size: 12.5px; color: var(--muted); opacity: 0; transform: translateY(4px); transition: opacity .35s ease, transform .35s ease; }
+.finding-tip.show { opacity: .9; transform: none; }
+.pulse { position: relative; width: 88px; height: 88px; flex: none; }
+.pulse i { position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid var(--accent); opacity: 0; animation: ripple 2.7s cubic-bezier(.22, .61, .36, 1) infinite; }
+.pulse i:nth-child(2) { animation-delay: .9s; }
+.pulse i:nth-child(3) { animation-delay: 1.8s; }
+.pulse b { position: absolute; inset: 30px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 7px var(--accent-soft), 0 6px 18px rgba(229, 87, 78, .35); animation: breathe 2.7s ease-in-out infinite; }
+.pulse.small { width: 26px; height: 26px; }
+.pulse.small b { inset: 9px; box-shadow: 0 0 0 3px var(--accent-soft); }
+.pulse.small i { border-width: 1px; }
+@keyframes ripple { 0% { transform: scale(.3); opacity: .85; } 70% { opacity: .15; } 100% { transform: scale(1.45); opacity: 0; } }
+@keyframes breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.14); } }
+.room-wait { display: inline-flex; align-items: center; gap: 10px; }
+.typing em { font-style: normal; }
+/* Less motion: a still target instead of ripples, and no sliding tips. */
+@media (prefers-reduced-motion: reduce) {
+  .pulse i:nth-child(1) { opacity: .45; transform: scale(.75); }
+  .pulse i:nth-child(2) { opacity: .2; transform: scale(1.05); }
+  .finding-tip, .finding-tip.show { opacity: .9; transform: none; }
+}

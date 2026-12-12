@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const els = {
   home: $('home'), chat: $('chat'), banned: $('banned'),
-  online: $('onlineCount'), status: $('statusText'), messages: $('messages'), typing: $('typing'), typingText: $('typingText'),
+  online: $('onlineCount'), onlineBox: document.querySelector('.online'), status: $('statusText'), statusBar: document.querySelector('.chat-status'), messages: $('messages'), typing: $('typing'), typingText: $('typingText'),
   input: $('input'), send: $('sendBtn'), skip: $('skipBtn'), report: $('reportBtn'), composer: $('composer'),
   note: $('noteInput'), noteCount: $('noteCount'), noteError: $('noteError'),
   genderSeg: $('genderSeg'), country: $('countrySelect'),
@@ -203,6 +203,7 @@ function show(view) {
   document.body.classList.toggle('in-chat', view === 'chat');
 }
 
+let hadChat = false;
 function setPhase(p) {
   phase = p;
   // Nothing to type while waiting for a friend or on the invite: those screens carry their own buttons.
@@ -217,6 +218,11 @@ function setPhase(p) {
   if (!chatting) hideTyping();
   if (p === 'searching') showFinding();
   else hideFinding();
+  // The search screen and the private-chat cards say it all in the middle: no second line on top.
+  // "Chat ended" only after a real chat (not after a stopped search or a dead link).
+  if (p === 'chatting') hadChat = true;
+  else if (p === 'searching' || p === 'room' || p === 'invite') hadChat = false;
+  els.statusBar.classList.toggle('hidden', p === 'searching' || p === 'room' || p === 'invite' || (p === 'ended' && !hadChat));
   if (p === 'searching') {
     els.status.textContent = searchingText(); // the pulse in the middle shows it is working
   } else if (p === 'chatting') {
@@ -265,13 +271,10 @@ function showFinding() {
     f.append(pulse(), title, hint, tip);
     els.messages.append(f);
   }
-  f.querySelector('.finding-title').textContent = searchingText();
   const started = Date.now();
   let n = Math.floor(Math.random() * TIPS.length);
   const tick = () => {
-    const secs = (Date.now() - started) / 1000;
-    f.querySelector('.finding-hint').textContent = secs < 12 ? 'This usually takes a few seconds'
-      : secs < 40 ? 'Still looking… hang on' : 'Quiet right now. Keep this open, or try again later';
+    updateFinding(started);
     const tip = f.querySelector('.finding-tip');
     tip.classList.remove('show');
     setTimeout(() => { tip.textContent = `💡 ${TIPS[n++ % TIPS.length]}`; tip.classList.add('show'); }, 250);
@@ -279,6 +282,24 @@ function showFinding() {
   clearInterval(findingTimer);
   tick();
   findingTimer = setInterval(tick, 6000);
+}
+/** Title and hint of the search screen. Offline it says so, instead of pretending to look. */
+let findingSince = 0;
+let offlineSince = 0;
+let lastOnline = null;
+function updateFinding(started = findingSince) {
+  const f = els.messages.querySelector('.finding');
+  if (!f) return;
+  findingSince = started;
+  const online = Boolean(socket?.connected);
+  f.classList.toggle('offline', !online);
+  const secs = (Date.now() - started) / 1000;
+  const offSecs = (Date.now() - offlineSince) / 1000;
+  f.querySelector('.finding-title').textContent = online ? searchingText() : 'Connecting…';
+  f.querySelector('.finding-hint').textContent = !online
+    ? (offSecs < 5 ? 'One moment' : 'Can\'t reach the server. Check your internet, we keep trying')
+    : secs < 12 ? 'This usually takes a few seconds'
+    : secs < 40 ? 'Still looking… hang on' : 'Quiet right now. Keep this open, or try again later';
 }
 function hideFinding() {
   clearInterval(findingTimer);
@@ -415,6 +436,7 @@ function ensurePass() {
 
 // -------------------------------------------------------------------- socket
 function connect() {
+  if (!socket) offlineSince = Date.now();
   if (socket) { if (!socket.connected) socket.connect(); return; }
   socket = io({
     transports: ['websocket'],
@@ -453,11 +475,13 @@ function connect() {
   });
 
   socket.on('connect', () => {
+    setLink(true);
     if (phase === 'room') emitRoom(); // back after sharing the link: take the waiting spot again
     else if (resumeOnReconnect || phase === 'searching') { resumeOnReconnect = false; search(); }
   });
 
   socket.on('connect_error', async (err) => {
+    setLink(false);
     const code = err?.data?.code;
     if (code === 'banned') return showBanned(err.data);
     if (code === 'no_pass') {
@@ -472,20 +496,24 @@ function connect() {
   });
 
   socket.on('disconnect', (reason) => {
+    setLink(false);
     if (phase === 'chatting' && seatToken && reason !== 'io server disconnect') {
       // Keep the chat on screen: the server holds it for a while and we ask for it back.
       reconnecting = true;
       setReconnecting(true);
       sys('Connection lost. Reconnecting…', { small: true });
-    } else if (phase === 'chatting' || phase === 'searching') {
-      resumeOnReconnect = phase === 'searching';
+    } else if (phase === 'chatting') {
       sys('Connection lost. Reconnecting…');
       setPhase('ended');
     }
+    // Searching simply goes on: the search screen shows "Connecting…" and searches again once back.
     if (reason === 'io server disconnect') setTimeout(() => socket.connect(), 1000);
   });
 
-  socket.on('online', (n) => { els.online.textContent = Number(n).toLocaleString(); });
+  socket.on('online', (n) => {
+    lastOnline = Math.max(1, Number(n) || 0); // you are online yourself
+    els.online.textContent = lastOnline.toLocaleString();
+  });
 
   socket.on('searching', () => setPhase('searching'));
 
@@ -755,6 +783,21 @@ function expectReply() {
     if (socket && (phase === 'room' || phase === 'searching')) reconnectNow();
   }, REPLY_TIMEOUT_MS);
 }
+/** The online count is only true while connected: offline it shows a dash and a grey dot. */
+function setLink(up) {
+  els.onlineBox.classList.toggle('offline', !up);
+  if (!up) {
+    if (!els.onlineBox.dataset.down) offlineSince = Date.now();
+    els.onlineBox.dataset.down = '1';
+    els.online.textContent = '–';
+  } else {
+    delete els.onlineBox.dataset.down;
+    // Until the fresh count arrives (a second), show the last one, and never less than you.
+    const shown = lastOnline ?? Math.max(1, parseInt(els.online.textContent.replace(/\D/g, ''), 10) || 0);
+    els.online.textContent = shown.toLocaleString();
+  }
+  updateFinding();
+}
 function reconnectNow() {
   socket.disconnect();
   socket.connect();
@@ -899,9 +942,9 @@ async function startChat() {
 
 function search() {
   inRoomChat = false;
-  if (!socket?.connected) { setPhase('searching'); return connect(); }
-  els.messages.replaceChildren();
+  els.messages.replaceChildren(); // old notices ("Search stopped.") never pile up
   setPhase('searching');
+  if (!socket?.connected) return connect(); // the 'connect' handler searches
   if (offerReportPrevious) {
     // The server keeps the skipped chat reportable for a few minutes.
     offerReportPrevious = false;
@@ -923,7 +966,12 @@ function goHome() {
 function skipAction() {
   if (phase === 'room') { cancelRoom(); return; }
   if (phase === 'invite' || (phase === 'ended' && inRoomChat)) { goHome(); return; }
-  if (phase === 'searching') { socket?.emit('cancel'); setPhase('ended'); sys('Search stopped.', { actions: [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }] }); return; }
+  if (phase === 'searching') {
+    socket?.emit('cancel');
+    setPhase('ended');
+    sys('Search stopped.', { actions: [{ label: 'New chat', cls: 'btn btn-primary', onClick: () => search() }] });
+    return;
+  }
   if (phase === 'ended' || phase === 'idle') return search();
   if (phase === 'chatting') {
     if (!skipConfirm) {
@@ -994,7 +1042,7 @@ function showBanned(b = {}) {
   els.banText.textContent = minor
     ? 'This site is for adults (18+) only. Your access is paused while a moderator reviews this.'
     : until
-      ? `Your access is paused for breaking the rules. You can chat again at ${until.toLocaleString()}.`
+      ? `Your access is paused for breaking the rules. You can chat again on ${until.toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.`
       : 'Your access has been permanently restricted for breaking the rules.';
 }
 
@@ -1168,7 +1216,9 @@ els.theme.addEventListener('click', () => {
     // No socket yet (first visit): keep the counter fresh over HTTP until one connects.
     const poll = () => {
       if (socket?.connected || document.hidden) return;
-      fetch('/api/online').then((r) => r.json()).then(({ online }) => { els.online.textContent = Number(online).toLocaleString(); }).catch(() => {});
+      fetch('/api/online').then((r) => r.json()).then(({ online }) => {
+        if (!socket?.connected) els.online.textContent = Number(online).toLocaleString(); // a live socket's count wins
+      }).catch(() => {});
     };
     poll();
     setInterval(poll, 15_000);

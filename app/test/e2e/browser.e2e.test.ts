@@ -335,7 +335,8 @@ describe.skipIf(!pw)('in a real browser', () => {
     const { link, pin } = await createRoom(host);
     expect(link).toMatch(/\/#room=[A-Za-z0-9_-]{22}$/);
     expect(link).not.toContain(pin); // the PIN travels separately
-    expect(await host.locator('#statusText').innerText()).toContain('Private chat');
+    expect(await host.locator('.room-card h2').innerText()).toBe('Your private chat');
+    expect(await host.locator('.chat-status').isVisible()).toBe(false); // the card says it all
 
     const friend = await stranger();
     // The link alone is not enough: a wrong PIN is refused and the friend can try again.
@@ -364,6 +365,65 @@ describe.skipIf(!pw)('in a real browser', () => {
     late.on('pageerror', (e: Error) => errors.push(e.message));
     await joinRoom(late, link, pin);
     await expect.poll(() => late.locator('#messages').innerText()).toContain('has ended or expired');
+  });
+
+  it('searching: no second status line, Stop/New never piles up notices, "Chat ended" only after a chat', async () => {
+    await start();
+    const a = await stranger();
+    await startChat(a);
+    await a.waitForSelector('.finding');
+    expect(await a.locator('.chat-status').isVisible()).toBe(false);
+    for (let i = 0; i < 3; i++) {
+      await a.click('#skipBtn'); // Stop
+      await a.waitForSelector('.sys:has-text("Search stopped.")');
+      await a.click('#skipBtn'); // New
+      await a.waitForSelector('.finding');
+    }
+    await a.click('#skipBtn');
+    await a.waitForSelector('.sys:has-text("Search stopped.")');
+    expect(await a.locator('.sys').count()).toBe(1);
+    expect(await a.locator('.chat-status').isVisible()).toBe(false); // no chat happened, so no "Chat ended"
+    // You are online yourself: the count is never 0 while connected.
+    await expect.poll(() => a.locator('#onlineCount').innerText()).toBe('1');
+    // After a real chat the line is back.
+    await a.click('#messages .sys .btn-primary');
+    const b = await stranger();
+    await startChat(b);
+    await a.waitForSelector('#input:not([disabled])');
+    expect(await a.locator('#statusText').innerText()).toBe('Connected to a stranger');
+    await b.click('#skipBtn');
+    await b.click('#skipBtn');
+    await expect.poll(() => a.locator('#statusText').innerText()).toBe('Chat ended');
+  });
+
+  it('connection lost while searching: says "Connecting…", taps do not pile up notices, and it searches again once back', async () => {
+    await start();
+    const a = await stranger();
+    let block = false;
+    const live: { close(): Promise<void> }[] = [];
+    await a.routeWebSocket(/socket\.io/, (ws: { close(): Promise<void>; connectToServer(): unknown }) => {
+      if (block) void ws.close();
+      else { ws.connectToServer(); live.push(ws); }
+    });
+    await a.reload();
+    await startChat(a);
+    await a.waitForSelector('.finding');
+    await expect.poll(() => a.locator('.finding-title').innerText()).toMatch(/Looking for/);
+    block = true;
+    for (const ws of live) await ws.close();
+    await expect.poll(() => a.locator('.finding-title').innerText()).toBe('Connecting…');
+    expect(await a.locator('#onlineCount').innerText()).toBe('–'); // no stale count while offline
+    for (let i = 0; i < 3; i++) {
+      await a.click('#skipBtn');
+      await a.click('#skipBtn');
+    }
+    expect(await a.locator('#messages .sys').count()).toBe(0);
+    expect(await a.locator('.finding').count()).toBe(1);
+    block = false;
+    await expect.poll(() => a.locator('.finding-title').innerText(), { timeout: 20_000 }).toMatch(/Looking for/);
+    const b = await stranger();
+    await startChat(b);
+    await a.waitForSelector('#input:not([disabled])', { timeout: 20_000 }); // the search really went out
   });
 
   it('private chat: the waiting card pulses, and typing says "Typing…" (not "Stranger")', async () => {
@@ -477,7 +537,7 @@ describe.skipIf(!pw)('in a real browser', () => {
     expect(dropped.has('room_create')).toBe(true);
     await page.click('#roomCancelBtn');
     await page.click('#startBtn');
-    await expect.poll(() => page.locator('#statusText').innerText(), { timeout: 20_000 }).toMatch(/Looking for/);
+    await expect.poll(() => page.locator('.finding-title').innerText(), { timeout: 20_000 }).toMatch(/Looking for/);
     expect(dropped.has('search')).toBe(true);
   }, 60_000);
 

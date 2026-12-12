@@ -16,6 +16,12 @@ Collected while building and testing v2. Fix in the next round.
 7. ✅ **Reporting after your own skip is impossible.** Skipping starts the next search right away, which clears the screen and the "Report" button for the previous chat.
 8. ✅ **Readers get disconnected.** The 10-minute idle timer only resets when you type or send. Someone only reading a long conversation gets kicked. It should also reset when the partner sends.
 - ✅ **Motion and polish (2026-12-11).** The search screen shows a coral pulse (rippling rings, breathing dot) with a hint that changes with the wait and rotating safety tips. The private-room waiting card has a small pulse. Phones buzz briefly on a match (Android). Private chats say "Typing…" instead of "Stranger is typing". Everything stays still for people who turn on reduced motion.
+- ✅ **Fixes from a full screen-by-screen walk (2026-12-12).**
+  - When the connection dropped while searching, the screen kept saying "Looking for someone…", and every Stop/New added another "Search stopped" notice. Now it says "Connecting…" with a grey pulse, a new search always starts on a clean screen, and it searches again by itself once back.
+  - The online count shows "–" with a grey dot while offline, and never shows 0 while you are connected (you count yourself).
+  - The second line on top ("Looking for someone…") is gone while searching and on the private-chat cards. "Chat ended" only shows after a real chat, not after a stopped search or a dead link.
+  - The Esc hint is readable on the green New and red Sure? buttons. Toasts no longer block taps on buttons under them. The ban end time is short ("Dec 13, 4:16 PM").
+  - `app/scripts/ui-walk.cjs` taps through every screen on a phone and a desktop and saves a screenshot per step.
 - Ideas for more polish: a soft sound/visual on a new message while scrolled up ("↓ New message" chip), a gentle confetti-free "Connected" moment, skeleton loading on the admin pages.
 9. A user whose network changes (e.g. Wi-Fi to mobile data) gets a new IP. With Turnstile on, they see the age gate again mid-session.
 

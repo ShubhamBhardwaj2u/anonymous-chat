@@ -141,6 +141,7 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--border); borde
 .btn-skip { min-width: 92px; white-space: nowrap; }
 .btn-skip.confirm { background: var(--danger); border-color: var(--danger); color: #fff; }
 .btn-skip.new { background: var(--ok); border-color: var(--ok); color: #fff; }
+.btn-skip.confirm kbd, .btn-skip.new kbd { color: rgba(255, 255, 255, .9); border-color: rgba(255, 255, 255, .55); }
 .btn-send { width: 46px; padding: 10px 0; }
 @media (max-width: 560px) { .btn-skip kbd { display: none; } .btn-skip { min-width: 72px; padding: 10px; } }
 
@@ -167,7 +168,7 @@ body.in-chat .footer { display: none; }
 .turnstile { margin-top: 14px; min-height: 0; }
 
 /* ---------- toasts ---------- */
-.toasts { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); display: grid; gap: 8px; z-index: 50; width: max-content; max-width: calc(100vw - 32px); }
+.toasts { pointer-events: none; position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); display: grid; gap: 8px; z-index: 50; width: max-content; max-width: calc(100vw - 32px); }
 .toast { background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px; box-shadow: var(--shadow); animation: pop .15s ease-out; }
 
 @keyframes pop { from { transform: scale(.96); opacity: 0; } to { transform: none; opacity: 1; } }
@@ -501,3 +502,8 @@ body.in-chat .chat { height: auto; flex: 1; }
   .pulse i:nth-child(2) { opacity: .2; transform: scale(1.05); }
   .finding-tip, .finding-tip.show { opacity: .9; transform: none; }
 }
+
+/* Not connected: the count is a dash with a grey dot, and the search pulse turns grey ("Connecting…"). */
+.online.offline .dot { background: var(--muted); box-shadow: none; }
+.finding.offline .pulse i { border-color: var(--muted); }
+.finding.offline .pulse b { background: var(--muted); box-shadow: 0 0 0 7px color-mix(in srgb, var(--muted) 18%, transparent); }

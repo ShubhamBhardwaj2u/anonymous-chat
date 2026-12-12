@@ -8,7 +8,7 @@ The owner is a DevOps engineer. Claude acts as architect and manager: decide, ex
 - **Don't break what works.**
   - Run `npm run typecheck`, `npm test` and `npm run test:e2e` (in `app/`) before every commit.
   - Add a test for every new behaviour, and for every bug that gets fixed.
-  - Check UI changes in a real browser (Playwright screenshots).
+  - Check UI changes in a real browser (Playwright screenshots). For any UI change, also run `app/scripts/ui-walk.cjs` (phone and desk), which taps through every screen, and look at every frame. Test bad networks too (connection dropped mid-search or mid-chat).
 - **Merge to `main` only when the owner says "merge".** Work on a `claude/...` branch. No pull requests unless asked.
 - Never put the owner's personal details (name, email) in code, commits, docs or requests to outside services.
 - No illegal features. Child safety comes first: no under-18 users, no under-18 ages in notes or messages, and reports of minors are handled before anything else.

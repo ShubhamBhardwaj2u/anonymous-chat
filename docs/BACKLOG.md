@@ -36,7 +36,7 @@ Collected while building and testing v2. Fix in the next round.
   - every photo is checked for known abuse material (PhotoDNA-style hash matching) and for nudity before delivery
   - relayed and never stored, except that a report keeps the photo as evidence for moderators
   - voice notes: short (≤30s), view/listen once, same report rules
-  - lawyer check first: India IT Rules 2021 duties, POCSO reporting, and the NCMEC/NCPI process.
+  - lawyer check first: India IT Rules 2021 duties, POCSO reporting, and how abuse material is reported (NCMEC, and India's cybercrime portal / NCRB).
 - Ideas (safe mode): ask her before hiding the first message ("Show anyway?"), a per-chat "they asked for socials" warning, and a weekly review of the word list with real (anonymised) hidden counts. See #65.
 - Ideas for more polish: a soft sound/visual on a new message while scrolled up ("↓ New message" chip), a gentle confetti-free "Connected" moment, skeleton loading on the admin pages.
 9. A user whose network changes (e.g. Wi-Fi to mobile data) gets a new IP. With Turnstile on, they see the age gate again mid-session.

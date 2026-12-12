@@ -1108,12 +1108,25 @@ els.skip.addEventListener('click', skipAction);
 els.report.addEventListener('click', () => openReport('current'));
 
 els.composer.addEventListener('submit', (e) => { e.preventDefault(); sendMessage(); });
+// Enter sends, on computers and phones alike (the keyboard's key says "Send": enterkeyhint).
+// Shift+Enter makes a new line on a computer. Keyboards still composing a word (Hindi IMEs) are left alone.
 els.input.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer: coarse)').matches) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     sendMessage();
   }
 });
+// Some phone keyboards (Android with word suggestions) don't send a usable Enter key press: they ask
+// the page to insert a line break instead. Treat that as "send" too.
+els.input.addEventListener('beforeinput', (e) => {
+  if ((e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') && !keyShift) {
+    e.preventDefault();
+    sendMessage();
+  }
+});
+let keyShift = false;
+addEventListener('keydown', (e) => { keyShift = e.shiftKey; });
+addEventListener('keyup', (e) => { keyShift = e.shiftKey; });
 els.input.addEventListener('input', () => {
   autosize();
   els.send.disabled = phase !== 'chatting' || !els.input.value.trim();

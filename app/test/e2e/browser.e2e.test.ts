@@ -244,11 +244,38 @@ describe.skipIf(!pw)('in a real browser', () => {
     expect(await a.locator('.msg.them', { hasText: 'sent while you were away' }).count()).toBe(1);
   });
 
+  it('the keyboard\'s Enter key sends, on a phone too; Shift+Enter makes a new line on a computer', async () => {
+    await start();
+    const phone = { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true };
+    const { a, b } = await pairUp(phone);
+    expect(await a.locator('#input').getAttribute('enterkeyhint')).toBe('send'); // the key reads "Send"
+    await a.fill('#input', 'sent with enter');
+    await a.press('#input', 'Enter');
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('sent with enter');
+    expect(await a.locator('#input').inputValue()).toBe(''); // no stray new line left behind
+    // Android keyboards with word suggestions ask for a line break instead of pressing Enter.
+    await a.fill('#input', 'sent by gboard');
+    await a.evaluate(() => {
+      const ev = new InputEvent('beforeinput', { inputType: 'insertLineBreak', cancelable: true, bubbles: true });
+      document.getElementById('input')!.dispatchEvent(ev);
+    });
+    await expect.poll(() => b.locator('#messages').innerText()).toContain('sent by gboard');
+    expect(await a.locator('.msg.me', { hasText: 'sent by gboard' }).count()).toBe(1); // sent once
+    // Computer: Shift+Enter is a new line, Enter sends both lines as one message.
+    await b.fill('#input', 'line one');
+    await b.press('#input', 'Shift+Enter');
+    await b.type('#input', 'line two');
+    expect(await b.locator('#input').inputValue()).toBe('line one\nline two');
+    await b.press('#input', 'Enter');
+    await expect.poll(() => a.locator('#messages').innerText()).toContain('line two');
+    expect(await a.locator('.msg.them', { hasText: 'line one' }).innerText()).toContain('line one\nline two');
+  });
+
   it('a phone reloading the tab mid-chat gets the chat back', async () => {
     await start({ RECONNECT_GRACE_SECONDS: '20' });
     const phone = { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true };
     const { a, b } = await pairUp(phone);
-    // On a phone, Enter makes a new line: the send button sends.
+    // The send button works too (Enter is tested in its own test).
     const tapSend = async (text: string) => { await a.fill('#input', text); await a.tap('#sendBtn'); };
     await tapSend('from the phone');
     await expect.poll(() => b.locator('#messages').innerText()).toContain('from the phone');
@@ -555,7 +582,7 @@ describe.skipIf(!pw)('in a real browser', () => {
     await joinRoom(friend, link, pin);
     await friend.waitForSelector('#input:not([disabled])');
     await friend.fill('#input', 'before the drop');
-    await friend.click('#sendBtn'); // Enter is a new line on phones
+    await friend.click('#sendBtn');
     await expect.poll(() => host.locator('#messages').innerText()).toContain('before the drop');
     // The phone throws the tab away; the friend taps the link again (a new tab).
     const ctx = friend.context();

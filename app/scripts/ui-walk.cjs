@@ -104,7 +104,7 @@ let n = 0;
   await B.waitForSelector('#typing:not(.hidden)');
   await shot(B, 'stranger-typing');
   await A.fill('#input', 'hello there 👋');
-  await tap(A, '#sendBtn');
+  await A.press('#input', 'Enter'); // the keyboard's Enter sends, phones included
   await expectText(B, '#messages', /hello there/, 'B gets message');
   await B.fill('#input', 'hi! how are you doing today? this is a slightly longer message to see wrapping on a small screen');
   await tap(B, '#sendBtn');

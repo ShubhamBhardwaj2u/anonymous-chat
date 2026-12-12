@@ -28,6 +28,7 @@ Collected while building and testing v2. Fix in the next round.
   - Bug fixed: "chodo / chhod do / chhodna" (Hinglish for "leave it / leave me alone") were treated as explicit and hidden.
   - Private chats cancelled before anyone joined no longer count toward the 3-per-hour limit. The limit message says when the next one is possible ("in about 23 min"). Wrong-PIN limits have their own message.
   - Narrow phones: the header always fits (the online count shortens to 1.2K, and the ⭐ hides under 400px).
+- ✅ **Enter sends on phones too (2026-12-12).** The keyboard's Enter/Send key sends the message on every device (it used to make a new line on phones). Also works with Android keyboards that send a "line break" instead of an Enter key. Shift+Enter still makes a new line on a computer.
 - Ideas (safe mode): ask her before hiding the first message ("Show anyway?"), a per-chat "they asked for socials" warning, and a weekly review of the word list with real (anonymised) hidden counts. See #65.
 - Ideas for more polish: a soft sound/visual on a new message while scrolled up ("↓ New message" chip), a gentle confetti-free "Connected" moment, skeleton loading on the admin pages.
 9. A user whose network changes (e.g. Wi-Fi to mobile data) gets a new IP. With Turnstile on, they see the age gate again mid-session.

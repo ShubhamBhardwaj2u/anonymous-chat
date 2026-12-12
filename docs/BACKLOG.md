@@ -30,7 +30,7 @@ Collected while building and testing v2. Fix in the next round.
   - Narrow phones: the header always fits (the online count shortens to 1.2K, and the ⭐ hides under 400px).
 - ✅ **Enter sends on phones too (2026-12-12).** The keyboard's Enter/Send key sends the message on every device (it used to make a new line on phones). Also works with Android keyboards that send a "line break" instead of an Enter key. Shift+Enter still makes a new line on a computer.
 - ✅ **Cleaner message bar (2026-12-12).** A white sheet with rounded top corners, a soft grey pill to type in, a round coral send button (dim until there is text), and Skip/Leave as a quiet coral text button (Sure? and New stay as filled pills).
-- **Photos and voice notes: proposed, not built (needs the owner's decision).** These are the riskiest features for an anonymous 18+ site: child sexual abuse material, unwanted nudes, and voices that reveal age or identity. If built, the plan is:
+- **Photos and voice notes: decided 2026-12-12: the beta is text only; photos in private chats come first after the beta.** These are the riskiest features for an anonymous 18+ site: child sexual abuse material, unwanted nudes, and voices that reveal age or identity. If built, the plan is:
   - only in private chats, or after both people tap "Allow photos" in a random chat
   - photos arrive blurred, tap to view. Metadata is stripped (location, phone model). Size is capped, and there are limits per chat.
   - every photo is checked for known abuse material (PhotoDNA-style hash matching) and for nudity before delivery

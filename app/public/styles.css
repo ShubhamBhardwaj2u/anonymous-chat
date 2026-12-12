@@ -525,3 +525,35 @@ body.in-chat .chat { height: auto; flex: 1; }
   .brand { gap: 5px; }
   .brand img { width: 20px; height: 20px; }
 }
+
+/*
+ * Composer: a white sheet with rounded top corners lifted off the chat, a soft grey pill to type in,
+ * a round coral send button, and Skip/Leave as a quiet text button (Sure? and New stay as pills).
+ */
+.composer {
+  align-items: center; gap: 6px; border-top: 0; background: var(--bg-2);
+  border-radius: 20px 20px 0 0; box-shadow: 0 -6px 24px -14px rgba(0, 0, 0, .22);
+  padding-top: 10px; padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right));
+}
+.composer textarea {
+  border: 0; border-radius: 22px; background: var(--bg); padding: 11px 16px; line-height: 1.35;
+  min-height: 44px; box-shadow: inset 0 0 0 1px transparent; transition: box-shadow .15s;
+}
+.composer textarea:focus { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent); }
+.composer textarea::placeholder { color: var(--muted); }
+.btn-skip {
+  min-width: 0; padding: 10px 12px; border: 0; background: none; box-shadow: none;
+  font-weight: 700; color: var(--accent-ink); border-radius: 999px; align-self: center;
+}
+.btn-skip:not(.new):not(.confirm):hover { background: var(--bg); }
+.btn-skip.confirm, .btn-skip.new { padding: 10px 16px; }
+.btn-send {
+  flex: none; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+  display: grid; place-items: center; background: var(--accent); color: var(--accent-text);
+  box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--accent) 70%, transparent);
+  transition: transform .12s, opacity .15s, box-shadow .15s;
+}
+.btn-send svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.btn-send:active:not(:disabled) { transform: scale(.92); }
+.btn-send:disabled { opacity: .35; box-shadow: none; cursor: default; }
+@media (max-width: 560px) { .btn-skip { min-width: 0; padding: 10px; } .btn-skip.confirm, .btn-skip.new { padding: 10px 14px; } }

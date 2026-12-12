@@ -29,6 +29,14 @@ Collected while building and testing v2. Fix in the next round.
   - Private chats cancelled before anyone joined no longer count toward the 3-per-hour limit. The limit message says when the next one is possible ("in about 23 min"). Wrong-PIN limits have their own message.
   - Narrow phones: the header always fits (the online count shortens to 1.2K, and the ⭐ hides under 400px).
 - ✅ **Enter sends on phones too (2026-12-12).** The keyboard's Enter/Send key sends the message on every device (it used to make a new line on phones). Also works with Android keyboards that send a "line break" instead of an Enter key. Shift+Enter still makes a new line on a computer.
+- ✅ **Cleaner message bar (2026-12-12).** A white sheet with rounded top corners, a soft grey pill to type in, a round coral send button (dim until there is text), and Skip/Leave as a quiet coral text button (Sure? and New stay as filled pills).
+- **Photos and voice notes: proposed, not built (needs the owner's decision).** These are the riskiest features for an anonymous 18+ site: child sexual abuse material, unwanted nudes, and voices that reveal age or identity. If built, the plan is:
+  - only in private chats, or after both people tap "Allow photos" in a random chat
+  - photos arrive blurred, tap to view. Metadata is stripped (location, phone model). Size is capped, and there are limits per chat.
+  - every photo is checked for known abuse material (PhotoDNA-style hash matching) and for nudity before delivery
+  - relayed and never stored, except that a report keeps the photo as evidence for moderators
+  - voice notes: short (≤30s), view/listen once, same report rules
+  - lawyer check first: India IT Rules 2021 duties, POCSO reporting, and the NCMEC/NCPI process.
 - Ideas (safe mode): ask her before hiding the first message ("Show anyway?"), a per-chat "they asked for socials" warning, and a weekly review of the word list with real (anonymised) hidden counts. See #65.
 - Ideas for more polish: a soft sound/visual on a new message while scrolled up ("↓ New message" chip), a gentle confetti-free "Connected" moment, skeleton loading on the admin pages.
 9. A user whose network changes (e.g. Wi-Fi to mobile data) gets a new IP. With Turnstile on, they see the age gate again mid-session.

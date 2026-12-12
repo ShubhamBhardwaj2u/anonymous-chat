@@ -410,6 +410,11 @@ describe.skipIf(!pw)('in a real browser', () => {
     await a.waitForSelector('.sys:has-text("Search stopped.")');
     expect(await a.locator('.sys').count()).toBe(1);
     expect(await a.locator('.chat-status').isVisible()).toBe(false); // no chat happened, so no "Chat ended"
+    // "New" stays a filled green pill even with the pointer still on it (hover must not wipe its colour).
+    await a.hover('#skipBtn');
+    const look = await a.locator('#skipBtn').evaluate((b: Element) => { const c = getComputedStyle(b); return { bg: c.backgroundColor, fg: c.color }; });
+    expect(look.bg).not.toBe('rgba(0, 0, 0, 0)');
+    expect(look.fg).toBe('rgb(255, 255, 255)');
     // You are online yourself: the count is never 0 while connected.
     await expect.poll(() => a.locator('#onlineCount').innerText()).toBe('1');
     // After a real chat the line is back.

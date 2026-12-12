@@ -8,7 +8,7 @@ import { metrics } from '../core/metrics.js';
 import { checkNote, statesMinorAge } from '../core/note.js';
 import { pinHash, readAccount, readPass, readResume, signResume } from '../core/pass.js';
 import { parseProfile } from '../core/profile.js';
-import { isExplicit } from '../core/safe.js';
+import { isExplicit, wantsExplicit } from '../core/safe.js';
 import {
   REPORT_REASONS,
   SEVERE_REASONS,
@@ -70,6 +70,9 @@ const safeFlag = (p: unknown) => Boolean(p && typeof p === 'object' && (p as { s
 const ROOM_ID = /^[A-Za-z0-9_-]{22}$/;
 /** Explicit messages a safe-mode user is spared before the chat is ended for them. */
 const SAFE_STRIKES_TO_END = 3;
+
+/** Seconds until the current fixed rate-limit window of `windowSeconds` ends. */
+const windowLeft = (windowSeconds: number) => Math.ceil(windowSeconds - ((Date.now() / 1000) % windowSeconds));
 
 const sidOf = (s: { id: string; data: unknown }): string => (s.data as Partial<SocketData> | undefined)?.sid ?? s.id;
 
@@ -228,7 +231,11 @@ export class ChatService {
     on('alive', async (ack: unknown) => { if (typeof ack === 'function') (ack as Ack)({ ok: true }); });
     on('search', (payload: unknown) => this.onSearch(socket, payload));
     // Safe mode switched on or off mid-chat: it counts from the next message.
-    on('safe', (on: unknown) => this.store.setSafe(sidOf(socket), on === true));
+    on('safe', async (on: unknown) => {
+      // Turned on during a chat = her choice for this chat: her own messages won't switch it off again.
+      const sess = on === true ? await this.store.getSession(sidOf(socket)) : null;
+      await this.store.setSafe(sidOf(socket), on === true, sess?.state === 'CONNECTED' ? sess.chat ?? '' : '');
+    });
     on('cancel', () => this.onCancel(socket));
     on('leave', () => this.endChat(sidOf(socket), 'skip'));
     on('message', (text: unknown, ack: unknown) => this.onMessage(socket, text, typeof ack === 'function' ? (ack as Ack) : noAck));
@@ -311,7 +318,7 @@ export class ChatService {
       .filter((l) => l.ts > (data.resumeSince ?? 0))
       .map((l) => ({ mine: l.from === sid, text: l.text, ts: l.ts }));
     // introOf(chat, true) is side A's intro: the stranger is side A when this tab is side B.
-    socket.emit('session', { token, resumed: true, chat: { ...introOf(chat, chat.b === sid), room: chat.room, lines } });
+    socket.emit('session', { token, resumed: true, chat: { ...introOf(chat, chat.b === sid), room: chat.room, safe: await this.store.isSafe(sid), lines } });
     this.io.to(sess.partner).emit('partner_back');
     metrics.drops.inc({ outcome: 'back' });
     this.log.debug('chat resumed after a dropped connection');
@@ -445,12 +452,16 @@ export class ChatService {
       metrics.rejected.inc({ reason: 'room_reported' });
       return void socket.emit('room_error', { code: 'not_now' });
     }
-    if (
-      !(await this.store.hit('room:d', data.dev, this.cfg.ROOMS_PER_HOUR_PER_DEVICE, 3600)) ||
-      !(await this.store.hit('roomday:d', data.dev, this.cfg.ROOMS_PER_DAY_PER_DEVICE, 86400))
-    ) {
-      metrics.rejected.inc({ reason: 'room_rate' });
-      return void socket.emit('room_error', { code: 'slow_down' });
+    // Counted per hour and per day (fixed windows). The answer says when the next one is possible.
+    for (const [bucket, limit, window] of [
+      ['room:d', this.cfg.ROOMS_PER_HOUR_PER_DEVICE, 3600],
+      ['roomday:d', this.cfg.ROOMS_PER_DAY_PER_DEVICE, 86400],
+    ] as const) {
+      if (!(await this.store.hit(bucket, data.dev, limit, window))) {
+        if (bucket === 'roomday:d') await this.store.unhit('room:d', data.dev, 3600); // not made after all
+        metrics.rejected.inc({ reason: 'room_rate' });
+        return void socket.emit('room_error', { code: 'slow_down', retryIn: windowLeft(window) });
+      }
     }
     const id = randomBytes(16).toString('base64url');
     const pin = String(randomInt(0, 1_000_000)).padStart(6, '0');
@@ -467,7 +478,7 @@ export class ChatService {
     if (ban) return this.notifyBanned(data.sid, ban);
     if (await this.store.isLimited('badpin:d', data.dev, this.cfg.ROOM_BAD_PINS_PER_HOUR_PER_DEVICE, 3600)) {
       metrics.rejected.inc({ reason: 'room_pin_rate' });
-      return void socket.emit('room_error', { code: 'slow_down' });
+      return void socket.emit('room_error', { code: 'pin_slow', retryIn: windowLeft(3600) });
     }
     await this.enterRoom(socket, id, typeof pin === 'string' && /^\d{6}$/.test(pin) ? pin : '', safeFlag(raw));
   }
@@ -520,7 +531,13 @@ export class ChatService {
 
   /** Either person may end a room before the chat starts: the link stops working for both. */
   private async onRoomCancel(socket: Socket): Promise<void> {
-    await this.store.leaveRoom(sidOf(socket), true);
+    const data = socket.data as SocketData;
+    const left = await this.store.leaveRoom(sidOf(socket), true);
+    // Cancelled by its creator before anyone joined: no chat happened, so it does not count.
+    if (left && left.creator === data.dev) {
+      await this.store.unhit('room:d', data.dev, 3600);
+      await this.store.unhit('roomday:d', data.dev, 86400);
+    }
   }
 
   private async onCancel(socket: Socket): Promise<void> {
@@ -585,9 +602,14 @@ export class ChatService {
       return this.autoFlag(socket, sess.chat, verdict.text, true, 'stated age under 18', 'underage');
     }
     data.recent = [...data.recent.slice(-4), verdict.text.toLowerCase()];
+    const explicit = isExplicit(verdict.text);
+    // Safe mode protects her from what she did not ask for. If she writes explicitly herself, she wants
+    // that conversation: safe mode goes off for this chat and she is told (with a way to keep it on).
+    // The stranger is never told.
+    if (explicit && wantsExplicit(verdict.text) && (await this.store.safeOffByOwnMessage(sidOf(socket), sess.chat))) socket.emit('safe_off');
     // Safe mode (on by default for women): explicit messages are not delivered. The word check runs
     // first, so ordinary messages cost no extra Redis call.
-    if (isExplicit(verdict.text) && (await this.store.isSafe(sess.partner))) {
+    if (explicit && (await this.store.isSafe(sess.partner))) {
       metrics.rejected.inc({ reason: 'safe_mode' });
       const strikes = data.safeStrikes?.chat === sess.chat ? data.safeStrikes.n + 1 : 1;
       data.safeStrikes = { chat: sess.chat, n: strikes };

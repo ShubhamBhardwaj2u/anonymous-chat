@@ -308,7 +308,7 @@ body.in-chat .footer { display: none; }
   .online-word { display: none; }
   .brand { font-size: 16px; gap: 6px; }
   .brand img { width: 22px; height: 22px; }
-  .topbar-right { gap: 4px; }
+  .topbar-right { gap: 4px; margin-left: 6px; }
   .icon-btn { width: 32px; height: 32px; font-size: 15px; }
   .topbar { padding-left: 12px; padding-right: 12px; }
 }
@@ -507,3 +507,21 @@ body.in-chat .chat { height: auto; flex: 1; }
 .online.offline .dot { background: var(--muted); box-shadow: none; }
 .finding.offline .pulse i { border-color: var(--muted); }
 .finding.offline .pulse b { background: var(--muted); box-shadow: 0 0 0 7px color-mix(in srgb, var(--muted) 18%, transparent); }
+
+/* The chat's top bar: safe-mode switch (women) and Report, side by side on the right. */
+.status-actions { display: flex; align-items: center; gap: 14px; }
+.safe-btn { color: var(--ok); font-weight: 600; text-decoration: none; }
+.safe-btn.off { color: var(--muted); font-weight: 500; }
+
+/* Narrow phones (360-400px): keep a gap between the name and the online count, even with "Plus ✓". */
+.topbar-right { margin-left: 8px; }
+@media (max-width: 400px) {
+  .brand { font-size: 15px; }
+  .topbar-right { gap: 4px; margin-left: 6px; }
+  .plus-btn { padding: 5px 8px; font-size: 12.5px; }
+  .plus-star { display: none; }
+  .online { margin-right: 2px; gap: 4px; }
+  .topbar { padding-left: 10px; padding-right: 10px; }
+  .brand { gap: 5px; }
+  .brand img { width: 20px; height: 20px; }
+}

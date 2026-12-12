@@ -116,7 +116,7 @@ trust scores for anything that is paid for.
 | Escalation | Reports from **different** devices within 24h: 1 = pair block only, 2 = 15 min, 3 = 1 h, 4 = 6 h, 5+ = 24 h + high priority (all device cooldowns). `underage`/`illegal` = at least 1 h + high priority, and the IP too for at most 1 h, but only for reports made by a person: automatic flags never ban an IP, since anyone could type a flagged phrase on purpose to get a shared mobile IP blocked |
 | Illegal content | `BLOCKED_TERMS_FILE` regex list → message dropped, chat ended, high-priority auto-report |
 | Minors | A note mentioning an age under 18 is refused. A **message** where the sender says they are under 18 ("i am 15", "main 15 saal ki hu", "16 f") is not delivered, the chat ends, and an `underage` auto-report is filed (1 h browser cooldown until a moderator decides; the ban screen says the site is 18+ only). The message check is stricter than the note check, so "i am 15 minutes away" passes |
-| Safe mode | Explicit words (English + Hinglish) are not delivered to a safe-mode user; 3 tries end the chat. Applies to random and private chats, and switching it on mid-chat counts from the next message |
+| Safe mode | Explicit words (English + Hinglish) are not delivered to a safe-mode user; 3 tries end the chat. Applies to random and private chats, and switching it on mid-chat counts from the next message. If she sends a clearly sexual message herself (not swearing, not a refusal like "no nudes"), it turns off for that chat only and she is told, with "Keep it on"; turning it on in a chat sticks for that chat. A 🛡️ switch in the chat's top bar changes it for the open chat. The stranger is never told |
 | Moderators | `/admin` panel: review reports with transcripts, ban the device (24h / 7d / permanent, optionally the IP for up to 1 h), lift bans, read appeals and lift the ban they refer to |
 | Privacy | Raw IPs never stored (HMAC-SHA256 hash, IPv6 grouped by /64). Messages are never logged. Transcripts auto-delete 5 min after a chat unless reported. Reports (with evidence) are kept 30 days; a slim history per device (reason, date, outcome, no messages) 180 days, to spot repeat offenders. No access logs. |
 
@@ -124,7 +124,7 @@ trust scores for anything that is paid for.
 
 | Key | Type | TTL | Purpose |
 |---|---|---|---|
-| `sess:<seatId>` | hash | 6h, renewed while the socket is active | state, ipHash, device, tags, partner, chat id, `conn` (socket now holding the seat), `away` (when it dropped), intro (`note`, `gender`, `country`), preferences (`want`, `only`, `streak`), `safe`, `room` (private room it waits in) |
+| `sess:<seatId>` | hash | 6h, renewed while the socket is active | state, ipHash, device, tags, partner, chat id, `conn` (socket now holding the seat), `away` (when it dropped), intro (`note`, `gender`, `country`), preferences (`want`, `only`, `streak`), `safe`, `safekeep` (chat in which she turned safe mode on herself), `room` (private room it waits in) |
 | `q:all`, `q:t:<tag>` | zset | – | waiting queues (score = enqueue time) |
 | `chat:<id>`, `tx:<id>` | hash, list | 5 min after end | pair metadata (sockets, IP hashes, devices, last message time), rolling transcript (60 msgs) |
 | `lastchat:<seatId>` | string | 5 min | lets a user report a chat that just ended |

@@ -96,7 +96,10 @@
   <main id="chat" class="view chat hidden" aria-live="polite">
     <div class="chat-status">
       <span id="statusText">Looking for someone…</span>
-      <button id="reportBtn" class="link-btn danger hidden" title="Report this stranger">⚑ Report</button>
+      <span class="status-actions">
+        <button id="safeBtn" class="link-btn safe-btn hidden" type="button" aria-pressed="true" title="Safe mode for this chat">🛡️ Safe on</button>
+        <button id="reportBtn" class="link-btn danger hidden" title="Report this stranger">⚑ Report</button>
+      </span>
     </div>
     <div id="messages" class="messages" role="log" aria-label="Conversation"></div>
     <div id="typing" class="typing hidden"><span></span><span></span><span></span> <em id="typingText">Stranger is typing</em></div>

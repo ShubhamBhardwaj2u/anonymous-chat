@@ -426,6 +426,65 @@ describe.skipIf(!pw)('in a real browser', () => {
     await a.waitForSelector('#input:not([disabled])', { timeout: 20_000 }); // the search really went out
   });
 
+  it('safe mode: her own explicit message turns it off for this chat, with "Keep it on" and a 🛡️ switch on top', async () => {
+    await start();
+    const her = await stranger();
+    await her.click('#genderSeg label:nth-child(1)'); // Woman: safe mode is on by default
+    const him = await stranger();
+    await startChat(her);
+    await startChat(him);
+    await her.waitForSelector('#input:not([disabled])');
+    await him.waitForSelector('#input:not([disabled])');
+    expect(await her.locator('#safeBtn').innerText()).toBe('🛡️ Safe on');
+    expect(await him.locator('#safeBtn').isVisible()).toBe(false); // only for women
+    // Swearing at him does not switch it off.
+    await say(her, 'fuck off');
+    await expect.poll(() => him.locator('#messages').innerText()).toContain('fuck off');
+    expect(await her.locator('.sys', { hasText: 'Safe mode is off' }).count()).toBe(0);
+    // She writes explicitly herself: off for this chat, and she is told. He is not.
+    await say(her, 'i am horny');
+    await her.waitForSelector('.sys:has-text("Safe mode is off for this chat")');
+    expect(await her.locator('#safeBtn').innerText()).toBe('🛡️ Safe off');
+    await expect.poll(() => him.locator('#messages').innerText()).toContain('i am horny');
+    expect(await him.locator('#messages').innerText()).not.toContain('Safe mode');
+    await say(him, 'send nudes');
+    await expect.poll(() => her.locator('#messages').innerText()).toContain('send nudes');
+    // "Keep it on": hidden again.
+    await her.click('.sys button:has-text("Keep it on")');
+    await expect.poll(() => her.locator('#safeBtn').innerText()).toBe('🛡️ Safe on');
+    await her.waitForTimeout(200);
+    await say(him, 'show boobs');
+    await expect.poll(() => her.locator('#messages').innerText()).toContain('Safe mode hid an explicit message');
+    expect(await her.locator('#messages').innerText()).not.toContain('show boobs');
+    // The switch on top works both ways, and her home setting is untouched for the next chat.
+    await her.click('#safeBtn');
+    expect(await her.locator('#safeBtn').innerText()).toBe('🛡️ Safe off');
+    await her.waitForTimeout(200);
+    await say(him, 'u r sexy');
+    await expect.poll(() => her.locator('#messages').innerText()).toContain('u r sexy');
+    expect(await her.evaluate(() => JSON.parse(localStorage.getItem('profile') || '{}').safe)).not.toBe(false);
+  });
+
+  it('private chat limit: cancelled ones do not count, and the message says when to try again', async () => {
+    await start({ ROOMS_PER_HOUR_PER_DEVICE: '1' });
+    const host = await stranger();
+    for (let i = 0; i < 3; i++) {
+      await createRoom(host);
+      await host.click('#roomCancelBtn'); // cancelled before anyone joined: gives its slot back
+      await host.waitForSelector('#home:not(.hidden)');
+    }
+    await createRoom(host); // this one stays open, so it counts
+    // Another tab of the same browser asks for one more.
+    const tab = await host.context().newPage();
+    await tab.goto(base);
+    await tab.click('#roomBtn');
+    await tab.waitForSelector('.sys:has-text("most private chats")');
+    const text = await tab.locator('#messages').innerText();
+    expect(text).toMatch(/You can make a new one in (about \d+ min|a minute)/);
+    expect(text).toContain("Cancelled ones don't count");
+    expect(await tab.locator('.chat-status').isVisible()).toBe(false); // no "Chat ended": there was no chat
+  });
+
   it('private chat: the waiting card pulses, and typing says "Typing…" (not "Stranger")', async () => {
     await start();
     const host = await stranger();

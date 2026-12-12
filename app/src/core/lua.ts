@@ -252,10 +252,11 @@ local id = redis.call('HGET', skey, 'room')
 if not id then return {'none'} end
 redis.call('HDEL', skey, 'room')
 local rkey = P .. 'room:' .. id
+local creator = redis.call('HGET', rkey, 'devA') or ''
 if ARGV[3] == '1' then
   redis.call('DEL', rkey)
 elseif redis.call('HGET', rkey, 'waiting') == sid then
   redis.call('HSET', rkey, 'waiting', '')
 end
-return {'left', id}
+return {'left', id, creator}
 `;

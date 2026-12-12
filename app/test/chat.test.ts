@@ -317,6 +317,36 @@ describe('matching and messaging', () => {
       expect(await ended).toMatchObject({ reason: 'safe' });
     });
 
+    it('her own explicit message turns safe mode off for that chat; "Keep it on" brings it back for good', async () => {
+      const { port } = await boot();
+      const woman = await client(port);
+      const man = await client(port);
+      woman.emit('search', { profile: { gender: 'f', safe: true } });
+      await once(woman, 'searching');
+      const m = once(man, 'matched');
+      man.emit('search', { profile: { gender: 'm' } });
+      await m;
+      // Swearing at him or saying no does not switch it off.
+      expect(await emitAck(woman, 'message', 'fuck off')).toMatchObject({ ok: true });
+      expect(await emitAck(woman, 'message', 'no nudes')).toMatchObject({ ok: true });
+      await noEvent(woman, 'safe_off', 200);
+      expect(await emitAck(man, 'message', 'send nudes')).toEqual({ ok: false, error: 'safe_mode' });
+      // She writes explicitly herself: off for this chat, she is told, he is not.
+      const off = once(woman, 'safe_off');
+      expect(await emitAck(woman, 'message', 'i am horny')).toMatchObject({ ok: true });
+      await off;
+      await noEvent(man, 'safe_off', 100);
+      const got = once(woman, 'message');
+      expect(await emitAck(man, 'message', 'send nudes')).toMatchObject({ ok: true });
+      expect((await got).text).toBe('send nudes');
+      // She taps "Keep it on": hidden again, and her own messages no longer switch it off in this chat.
+      woman.emit('safe', true);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await emitAck(woman, 'message', 'wanna sext?')).toMatchObject({ ok: true });
+      await noEvent(woman, 'safe_off', 200);
+      expect(await emitAck(man, 'message', 'show boobs')).toEqual({ ok: false, error: 'safe_mode' });
+    });
+
     it('delivers the same message when safe mode is off, and puts women\'s reports first', async () => {
       const { port } = await boot();
       const a = await client(port);
@@ -748,7 +778,10 @@ describe('private rooms', () => {
     await createRoom(a);
     const err = once(a, 'room_error');
     a.emit('room_create');
-    expect(await err).toEqual({ code: 'slow_down' });
+    const refused = await err;
+    expect(refused.code).toBe('slow_down');
+    expect(refused.retryIn).toBeGreaterThan(0); // the screen says when the next one is possible
+    expect(refused.retryIn).toBeLessThanOrEqual(3600);
     // Starting a random search: no longer waiting in a room.
     a.emit('search', {});
     await once(a, 'searching');
@@ -757,6 +790,32 @@ describe('private rooms', () => {
     b.emit('room_join', first);
     await waiting; // b waits alone: a is not pulled into the room
     await noEvent(a, 'matched', 300);
+  });
+
+  it('a private chat cancelled before anyone joined does not count toward the limit', async () => {
+    const { port } = await boot({ ROOMS_PER_HOUR_PER_DEVICE: '2' });
+    const a = await client(port);
+    for (let i = 0; i < 4; i++) {
+      await createRoom(a);
+      a.emit('room_cancel');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await createRoom(a); // still allowed after 4 cancelled ones
+    await createRoom(a);
+    const err = once(a, 'room_error');
+    a.emit('room_create');
+    expect((await err).code).toBe('slow_down');
+    // A friend cancelling their wait on someone else's link gives the creator nothing back.
+    const b = await client(port);
+    const c = await client(port);
+    const id = await createRoom(b);
+    await new Promise((r) => setTimeout(r, 50));
+    const left = once(b, 'idle').catch(() => undefined);
+    b.emit('room_cancel');
+    void left;
+    const waiting = once(c, 'room_error');
+    c.emit('room_join', { id, pin: '000000' });
+    expect((await waiting).code).toBe('gone'); // cancelled = closed
   });
 
   it('two people kept apart after a report cannot meet through a room, and a report closes the room', async () => {
@@ -888,7 +947,9 @@ describe('private rooms', () => {
     const room = await createRoom(a);
     const err = once(a, 'room_error');
     a.emit('room_create');
-    expect(await err).toEqual({ code: 'slow_down' });
+    const day = await err;
+    expect(day.code).toBe('slow_down');
+    expect(day.retryIn).toBeLessThanOrEqual(86400); // the day limit: the wait is up to a day
     const b = await client(port);
     for (let i = 0; i < 2; i++) {
       const e = once(b, 'room_error');
@@ -897,7 +958,9 @@ describe('private rooms', () => {
     }
     const slow = once(b, 'room_error');
     b.emit('room_join', room);
-    expect(await slow).toEqual({ code: 'slow_down' });
+    const pinSlow = await slow;
+    expect(pinSlow.code).toBe('pin_slow'); // its own message: "too many wrong PINs"
+    expect(pinSlow.retryIn).toBeLessThanOrEqual(3600);
   });
 
   it('the creator coming back many times (phone reconnects) never hits a limit', async () => {

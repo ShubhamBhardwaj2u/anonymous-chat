@@ -10,9 +10,11 @@ const fs = require('fs');
 const S = (process.env.OUT || 'ui-walk') + '/';
 const BASE = process.env.BASE || 'http://127.0.0.1:3000';
 const prof = process.argv[2] || 'phone';
-const opts = prof === 'phone'
-  ? { ...devices['iPhone 13'], colorScheme: 'dark', deviceScaleFactor: 1 }
-  : { viewport: { width: 1280, height: 800 }, colorScheme: 'light' };
+const opts = {
+  phone: { ...devices['iPhone 13'], colorScheme: 'dark', deviceScaleFactor: 1 },
+  small: { viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true, colorScheme: 'light' },
+  desk: { viewport: { width: 1280, height: 800 }, colorScheme: 'light' },
+}[prof];
 fs.mkdirSync(S + prof, { recursive: true });
 const issues = [];
 let n = 0;
@@ -32,7 +34,7 @@ let n = 0;
     people.push(p);
     return p;
   }
-  const tap = (p, sel) => (prof === 'phone' ? p.tap(sel) : p.click(sel));
+  const tap = (p, sel) => (prof === 'desk' ? p.click(sel) : p.tap(sel));
   async function shot(p, label) {
     await p.waitForTimeout(350);
     const file = `${S}${prof}/${String(++n).padStart(2, '0')}-${p.name}-${label}.png`;
@@ -108,6 +110,16 @@ let n = 0;
   await tap(B, '#sendBtn');
   await expectText(A, '#messages', /longer message/, 'A gets message');
   await shot(A, 'conversation');
+  // safe mode: A (a woman, safe on) writes explicitly herself -> off for this chat, with "Keep it on"
+  await A.fill('#input', 'i am horny'); await tap(A, '#sendBtn');
+  await A.waitForSelector('.sys:has-text("Safe mode is off")');
+  await shot(A, 'safe-off-own-message');
+  await tap(A, '.sys button:has-text("Keep it on")');
+  await shot(A, 'safe-kept-on');
+  await B.fill('#input', 'send nudes'); await tap(B, '#sendBtn');
+  await expectText(A, '#messages', /Safe mode hid/, 'safe hides again');
+  await shot(A, 'safe-hid');
+  await shot(B, 'not-delivered');
   await B.fill('#input', 'fuck');
   await shot(B, 'before-send-rude');
   await tap(A, '#skipBtn');

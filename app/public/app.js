@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const els = {
   home: $('home'), chat: $('chat'), banned: $('banned'),
   online: $('onlineCount'), onlineBox: document.querySelector('.online'), status: $('statusText'), statusBar: document.querySelector('.chat-status'), messages: $('messages'), typing: $('typing'), typingText: $('typingText'),
-  input: $('input'), send: $('sendBtn'), skip: $('skipBtn'), report: $('reportBtn'), composer: $('composer'),
+  input: $('input'), send: $('sendBtn'), skip: $('skipBtn'), report: $('reportBtn'), safeBtn: $('safeBtn'), composer: $('composer'),
   note: $('noteInput'), noteCount: $('noteCount'), noteError: $('noteError'),
   genderSeg: $('genderSeg'), country: $('countrySelect'),
   plusBtn: $('plusBtn'), plusModal: $('plusModal'),
@@ -92,6 +92,11 @@ function toast(text, ms = 3500) {
   t.textContent = text;
   els.toasts.append(t);
   setTimeout(() => t.remove(), ms);
+}
+
+/** Online count, short enough for a 360px header: 999, then 1.2K, 12K, 1.2M. */
+function fmtCount(n) {
+  return n < 1000 ? n.toLocaleString() : new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 }
 
 function fmtTime(ts) {
@@ -214,6 +219,7 @@ function setPhase(p) {
   els.input.disabled = !chatting;
   els.send.disabled = !chatting || !els.input.value.trim();
   els.report.classList.toggle('hidden', !chatting);
+  els.safeBtn.classList.toggle('hidden', !chatting || profile.gender !== 'f');
   resetSkip();
   if (!chatting) hideTyping();
   if (p === 'searching') showFinding();
@@ -512,7 +518,7 @@ function connect() {
 
   socket.on('online', (n) => {
     lastOnline = Math.max(1, Number(n) || 0); // you are online yourself
-    els.online.textContent = lastOnline.toLocaleString();
+    els.online.textContent = fmtCount(lastOnline);
   });
 
   socket.on('searching', () => setPhase('searching'));
@@ -528,6 +534,7 @@ function connect() {
     earlyReceipts.clear();
     canReportPrevious = false;
     autoNext = false;
+    setChatSafe(safeOn());
     setPhase('chatting');
     els.messages.append(introCard({ gender, country, note: theirNote, common, kicker: fromRoom ? 'Private chat with' : undefined }));
     const esc = touch ? '' : (fromRoom ? ' · Esc to leave' : ' · Esc to skip');
@@ -619,6 +626,21 @@ function connect() {
     else toast(message);
   });
 
+  // She sent an explicit message with safe mode on: it is off for this chat (her choice), with a way back.
+  socket.on('safe_off', () => {
+    if (phase !== 'chatting') return;
+    setChatSafe(false);
+    const line = sys('🛡️ Safe mode is off for this chat, because you sent an explicit message. It\'s back on in your next chat.', {
+      small: true,
+      actions: [{
+        label: 'Keep it on', cls: 'btn', onClick: () => {
+          setChatSafe(true, true);
+          line.remove();
+        },
+      }],
+    });
+  });
+
   socket.on('banned', (b) => showBanned(b));
 
   socket.on('room', ({ id, pin } = {}) => {
@@ -629,7 +651,7 @@ function connect() {
     els.messages.replaceChildren(roomCard(room));
   });
 
-  socket.on('room_error', ({ code, triesLeft, token } = {}) => {
+  socket.on('room_error', ({ code, triesLeft, token, retryIn } = {}) => {
     if (code === 'rejoin' && token && phase === 'room') {
       // We are one of the two people in this chat, back in a new tab: take our seat back.
       room = null;
@@ -657,7 +679,8 @@ function connect() {
     inRoomChat = true; // a private chat attempt: the bottom button goes home, not to a random chat
     setPhase('ended');
     els.messages.replaceChildren();
-    sys(ROOM_ERRORS[code] || ROOM_ERRORS.retry, {
+    const msg = ROOM_ERRORS[code] || ROOM_ERRORS.retry;
+    sys(typeof msg === 'function' ? msg(waitText(retryIn)) : msg, {
       strong: true,
       actions: [{ label: 'Back to home', cls: 'btn btn-primary', onClick: () => goHome() }, { label: 'Chat with a stranger', cls: 'btn', onClick: () => search() }],
     });
@@ -712,6 +735,7 @@ function onSeat({ token, resumed, chat } = {}) {
       els.messages.replaceChildren(introCard({ gender: chat.gender, country: chat.country, note: chat.note, common: [], kicker: inRoomChat ? 'Private chat with' : undefined }));
       seenTheirs = new Set();
     }
+    setChatSafe(chat.safe === true); // as the server has it for this chat (she may have changed it)
     setPhase('chatting');
     setReconnecting(false);
     for (const l of chat.lines || []) {
@@ -749,12 +773,22 @@ const ROOM_ERRORS = {
   gone: 'This private chat link has ended or expired. Each link works for one chat.',
   full: 'This private chat already has two people in it.',
   blocked: 'You can\'t join this private chat.',
-  slow_down: 'Too many private chats for now. Please try again later.',
+  slow_down: (wait) => `You've made the most private chats allowed for now (this keeps them from being misused). You can make a new one ${wait}. Cancelled ones don't count.`,
+  pin_slow: (wait) => `Too many wrong PINs from this device. You can try again ${wait}.`,
   locked: 'Someone tried the wrong PIN too many times, so we closed this private chat to keep it safe. You can create a new one.',
   too_many: 'Too many wrong PINs, so this private chat is now closed. Ask the person who invited you for a new link and PIN.',
   not_now: 'Private chats are paused on this browser for a day after a report. You can still chat with strangers.',
   retry: 'Something went wrong. Please try again.',
 };
+/** "in about 23 min" / "in about 5 hours" / "later" */
+function waitText(seconds) {
+  const s = Number(seconds);
+  if (!Number.isFinite(s) || s <= 0) return 'later';
+  if (s < 90) return 'in a minute';
+  if (s < 3600) return `in about ${Math.ceil(s / 60)} min`;
+  const h = Math.round(s / 3600);
+  return `in about ${h} hour${h === 1 ? '' : 's'}`;
+}
 const roomLink = (id) => `${location.origin}/#room=${id}`;
 
 /** Create a private room (no id) or join one from a link. */
@@ -793,8 +827,8 @@ function setLink(up) {
   } else {
     delete els.onlineBox.dataset.down;
     // Until the fresh count arrives (a second), show the last one, and never less than you.
-    const shown = lastOnline ?? Math.max(1, parseInt(els.online.textContent.replace(/\D/g, ''), 10) || 0);
-    els.online.textContent = shown.toLocaleString();
+    const shown = Math.max(1, lastOnline ?? 0);
+    els.online.textContent = fmtCount(shown);
   }
   updateFinding();
 }
@@ -1217,7 +1251,7 @@ els.theme.addEventListener('click', () => {
     const poll = () => {
       if (socket?.connected || document.hidden) return;
       fetch('/api/online').then((r) => r.json()).then(({ online }) => {
-        if (!socket?.connected) els.online.textContent = Number(online).toLocaleString(); // a live socket's count wins
+        if (!socket?.connected) { lastOnline = Number(online) || 0; els.online.textContent = fmtCount(lastOnline); } // a live socket's count wins
       }).catch(() => {});
     };
     poll();
@@ -1361,6 +1395,22 @@ if (els.genderSeg && els.country && els.wantSeg) {
 /** { token, plus } or null */
 let account = store.get('account', null);
 /** Safe mode is on by default for women; they can switch it off. */
+/*
+ * Safe mode for the chat that is open. Starts as her setting on the home screen; the 🛡️ switch on top
+ * (women only) changes it for this chat only. Her home setting stays as it is for the next chat.
+ */
+let chatSafe = false;
+function setChatSafe(on, tell = false) {
+  chatSafe = on;
+  els.safeBtn.textContent = on ? '🛡️ Safe on' : '🛡️ Safe off';
+  els.safeBtn.setAttribute('aria-pressed', String(on));
+  els.safeBtn.classList.toggle('off', !on);
+  if (!tell) return;
+  socket?.emit('safe', on);
+  toast(on ? 'Safe mode is on for this chat.' : 'Safe mode is off for this chat. Explicit messages will be shown.');
+}
+els.safeBtn.addEventListener('click', () => setChatSafe(!chatSafe, true));
+
 function safeOn() {
   return profile.gender === 'f' && profile.safe !== false;
 }
@@ -1380,7 +1430,7 @@ function renderPlus() {
   $('plusSignedOut').classList.toggle('hidden', signedIn);
   $('plusSignedIn').classList.toggle('hidden', !signedIn);
   $('plusStatus').textContent = account?.plus ? '✅ Plus is on. Choose “Women” under Meet.' : 'Signed in. Plus is not active on this account yet.';
-  els.plusBtn.textContent = account?.plus ? '⭐ Plus ✓' : '⭐ Plus';
+  els.plusBtn.innerHTML = `<span class="plus-star">⭐ </span>Plus${account?.plus ? ' ✓' : ''}`; // the star hides on narrow phones
 }
 
 function plusError(msg) {

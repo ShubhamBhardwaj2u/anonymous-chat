@@ -198,9 +198,23 @@ export class Store {
   }
 
   /** Safe mode on/off, without touching the rest of the profile (private chats, or a mid-chat change). */
-  async setSafe(sid: string, on: boolean): Promise<void> {
+  /** @param keepFor a chat in which she chose safe mode herself: her own messages no longer turn it off there */
+  async setSafe(sid: string, on: boolean, keepFor = ''): Promise<void> {
     const key = this.k('sess', sid);
-    if (await this.redis.exists(key)) await this.redis.hset(key, 'safe', on ? '1' : '');
+    if (!(await this.redis.exists(key))) return;
+    await this.redis.hset(key, 'safe', on ? '1' : '', ...(keepFor ? ['safekeep', keepFor] : []));
+  }
+
+  /**
+   * She sent an explicit message herself: she wants that conversation, so safe mode goes off for
+   * this chat (unless she turned it back on in this chat). Returns true when it was switched off.
+   */
+  async safeOffByOwnMessage(sid: string, chatId: string): Promise<boolean> {
+    const key = this.k('sess', sid);
+    const [safe, keep] = await this.redis.hmget(key, 'safe', 'safekeep');
+    if (safe !== '1' || keep === chatId) return false;
+    await this.redis.hset(key, 'safe', '');
+    return true;
   }
 
   async isSafe(sid: string): Promise<boolean> {
@@ -281,9 +295,10 @@ export class Store {
   }
 
   /** Stop waiting in a room; `close` deletes the room for both people. Returns the room id, if any. */
-  async leaveRoom(sid: string, close = false): Promise<string | null> {
+  /** Leaves (or with `close`, deletes) the private room `sid` waits in; says which room and who created it. */
+  async leaveRoom(sid: string, close = false): Promise<{ id: string; creator: string } | null> {
     const res = (await this.redis.eval(ROOM_LEAVE, 0, this.prefix, sid, close ? '1' : '0')) as string[];
-    return res[0] === 'left' ? res[1]! : null;
+    return res[0] === 'left' ? { id: res[1]!, creator: res[2] ?? '' } : null;
   }
 
   async roomExists(roomId: string): Promise<boolean> {
@@ -363,6 +378,13 @@ export class Store {
     const res = await this.redis.multi().incr(rk).expire(rk, windowSeconds + 1).exec();
     const count = Number(res?.[0]?.[1] ?? 0);
     return count <= limit;
+  }
+
+  /** Gives back one use counted by `hit` in the current window (never below zero). */
+  async unhit(bucket: string, key: string, windowSeconds: number): Promise<void> {
+    const window = Math.floor(Date.now() / 1000 / windowSeconds);
+    const rk = this.k('rl', bucket, key, String(window));
+    if (Number((await this.redis.get(rk)) ?? 0) > 0) await this.redis.decr(rk);
   }
 
   /** Has this bucket already reached `limit` in the current window? (Reads without counting.) */

@@ -48,6 +48,20 @@ const schema = z.object({
   PLUS_FREE_WITH_ACCOUNT: bool.default(true),
   TURNSTILE_SECRET_KEY: z.string().default(''),
 
+  /*
+   * Who runs the site, shown on the Terms and Privacy pages (India's IT Rules 2021 require a
+   * published Grievance Officer). Set them in the server's .env, never in code. Empty = the page
+   * says "not published yet" and the server logs a warning in production.
+   */
+  OPERATOR_NAME: z.string().default(''),
+  CONTACT_EMAIL: z.string().default(''),
+  GRIEVANCE_OFFICER_NAME: z.string().default(''),
+  GRIEVANCE_EMAIL: z.string().default(''),
+  /** City whose courts handle disputes, e.g. "New Delhi". */
+  LEGAL_CITY: z.string().default(''),
+  /** Where the servers run, as told to users on the Privacy page. */
+  HOSTING_PROVIDER: z.string().default('Microsoft Azure, Central India region'),
+
   /** Allow the same device (two tabs of one browser) to be matched with itself. Local testing only. */
   ALLOW_SAME_DEVICE_MATCH: bool.default(false),
 

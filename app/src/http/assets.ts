@@ -13,7 +13,13 @@ import type { NextFunction, Request, Response } from 'express';
  */
 const ASSET_REF = /((?:src|href)=")\/([\w.-]+\.(?:js|css))(")/g;
 
-export function htmlPages(publicDir: string, live: boolean) {
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/**
+ * @param vars values for `{{NAME}}` placeholders in the pages (operator and grievance contacts).
+ *   An empty value shows as "not published yet".
+ */
+export function htmlPages(publicDir: string, live: boolean, vars: Record<string, string> = {}) {
   const hashes = new Map<string, string>();
   const hashOf = (file: string): string => {
     if (!live && hashes.has(file)) return hashes.get(file)!;
@@ -28,10 +34,14 @@ export function htmlPages(publicDir: string, live: boolean) {
   };
 
   const render = (name: string): string =>
-    readFileSync(path.join(publicDir, `${name}.html`), 'utf8').replace(
-      ASSET_REF,
-      (_m, pre: string, file: string, post: string) => `${pre}/${file}?v=${hashOf(file)}${post}`,
-    );
+    readFileSync(path.join(publicDir, `${name}.html`), 'utf8')
+      .replace(ASSET_REF, (_m, pre: string, file: string, post: string) => `${pre}/${file}?v=${hashOf(file)}${post}`)
+      .replace(/\{\{([A-Z_]+)\}\}/g, (m, key: string) => {
+        if (!(key in vars)) return m;
+        const v = vars[key]!.trim();
+        if (!v) return '<i class="unset">not published yet</i>';
+        return key.endsWith('EMAIL') ? `<a href="mailto:${escapeHtml(v)}">${escapeHtml(v)}</a>` : escapeHtml(v);
+      });
 
   const names = new Set(readdirSync(publicDir).filter((f) => f.endsWith('.html')).map((f) => f.slice(0, -5)));
   const cache = new Map<string, string>();

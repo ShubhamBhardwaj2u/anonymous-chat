@@ -62,7 +62,8 @@ Collected while building and testing v2. Fix in the next round.
 23. Fill in the Terms and Privacy placeholders, then have a lawyer review them.
 24. Set up the NCMEC / India reporting channels, Turnstile keys, the blocked-terms list, and an uptime monitor.
 64. **India legal duties (ask a lawyer before launch).** Moderation can't make planning crime impossible, but the law expects us to respond.
-    - IT Rules 2021: publish a Grievance Officer with contact details; acknowledge complaints in 24h and resolve them in 15 days.
+    - IT Rules 2021: publish a Grievance Officer with contact details; acknowledge complaints in 24h and resolve them in 15 days. 🟡 Terms (section 13) and Privacy now state the officer, the deadlines and the GAC appeal; the name and email come from the server `.env`.
+    - ✅ Terms and Privacy rewritten to match what the code really does (data table with real retention times, DPDP Act 2023 notice, IT Act intermediary, liability, governing law). Still needs a lawyer's read before public launch.
     - A written process for law-enforcement requests: who answers, what we can share (reports with transcripts for 30 days, ban records, device and IP hashes), and how to preserve data on request.
     - CERT-In directions (2022): may require keeping some logs (e.g. connection logs) for 180 days and reporting cyber incidents within 6 hours. Decide with the lawyer what metadata to keep, because today we keep almost nothing. Never keep message content.
 65. Review blocked-terms regularly, including terms for planning violence or selling illegal goods, not only CSAM and spam.

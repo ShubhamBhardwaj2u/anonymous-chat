@@ -19,12 +19,12 @@ built here (age gate, reporting, moderation, data minimisation). The rest is pro
 | Ban appeals | Appeal form on the ban screen → `/admin` → Feedback |
 | Data minimisation | No accounts, hashed IPs, no message logs, transcripts auto-delete |
 | Retention limits | Reports 30 days (`REPORT_RETENTION_DAYS`), transcripts 5 min, stats anonymous |
-| Terms, Privacy, Community Guidelines | `app/public/*.html` (templates with placeholders) |
+| Terms, Privacy, Community Guidelines | `app/public/*.html`. Terms and Privacy are written to match the code (12 Dec 2026). Operator, contact, grievance officer and court city come from the server `.env` (`OPERATOR_NAME`, `CONTACT_EMAIL`, `GRIEVANCE_OFFICER_NAME`, `GRIEVANCE_EMAIL`, `LEGAL_CITY`); an empty one shows "not published yet" and the server logs a warning in production |
 
 ## Before launch: decide and do
 - [ ] **Legal entity.** Run it as yourself (sole proprietor) or set up a company (LLP/Pvt Ltd in India, LLC in the US)? A company limits personal liability.
-- [ ] **Lawyer review** of the Terms and Privacy Policy, with the placeholders filled in
-- [ ] **Contact and grievance officer** published on the site (India's IT Rules 2021 require a grievance officer and a response within set deadlines)
+- [ ] **Lawyer review** of the Terms and Privacy Policy (the text is complete; fill the `.env` values first)
+- [ ] **Contact and grievance officer** published on the site (🟡 the pages and config are ready; fill `GRIEVANCE_OFFICER_NAME` and `GRIEVANCE_EMAIL` in the server `.env`) (India's IT Rules 2021 require a grievance officer and a response within set deadlines)
 - [ ] **CSAM reporting route**: register with NCMEC as an ESP (if you have US users; 18 U.S.C. §2258A requires reporting apparent CSAM you become aware of); write down the Indian route (cybercrime.gov.in / NCRP) and the INHOPE hotlines for other countries
 - [ ] **Evidence preservation**: how long you must keep reported material once you report it (ask your lawyer; US law requires preserving it for a set period after reporting)
 - [ ] **Blocked-terms list** from vetted child-safety sources

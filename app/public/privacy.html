@@ -11,29 +11,60 @@
 <body>
   <header class="topbar"><a class="brand" href="/"><img src="/favicon.svg" alt="" width="26" height="26"><span>Anonymous<b>Chat</b></span></a></header>
   <main class="hero doc">
-    <p class="muted"><b>Template – must be reviewed by a lawyer before launch.</b> Last updated: [DATE]</p>
+    <p class="muted">Last updated: 12 December 2026</p>
     <h1>Privacy Policy</h1>
-    <p class="lead">Short version: no accounts, no message history, no raw IP addresses stored, no selling of data.</p>
+    <p class="lead">Short version: no sign-up needed, no message history, no raw IP addresses stored, no ads, no tracking, no selling of data. If a chat is reported, its last messages are kept for 30 days as evidence.</p>
+    <p>This policy explains what Anonymous Chat (the "Service") processes, why, and for how long. {{OPERATOR_NAME}} ("we") decides how this data is used (the "Data Fiduciary" under India's Digital Personal Data Protection Act, 2023). Contact: {{CONTACT_EMAIL}}.</p>
+
     <h2>What we process</h2>
     <table>
       <tr><th>Data</th><th>Why</th><th>How long</th></tr>
-      <tr><td>Your IP address</td><td>Abuse prevention, rate limits, bans. We store only a one-way keyed hash, never the raw IP.</td><td>Hash: up to the length of any ban; rate-limit counters expire within 24h</td></tr>
-      <tr><td>Messages</td><td>Delivered to your chat partner in real time. A short rolling copy (last ~60 messages) is held in memory so a chat can be reported.</td><td>Deleted about 5 minutes after the chat ends, unless reported</td></tr>
-      <tr><td>Reported conversations</td><td>Moderation and, where legally required, reporting to authorities</td><td>[30] days, or longer if required by law</td></tr>
-      <tr><td>Interests you enter</td><td>Matching</td><td>Only while you are searching. Also saved in your own browser.</td></tr>
-      <tr><td>Feedback you send</td><td>Improving the Service and handling appeals</td><td>Until no longer needed (max. [12] months)</td></tr>
-      <tr><td>Aggregate statistics</td><td>Counting visitors and chats (no personal data)</td><td>[13] months</td></tr>
+      <tr><td>A random device ID, saved in your browser</td><td>Rate limits, bans, not matching you again with someone you reported, and counting unique visitors</td><td>In your browser until you clear site data. On our side, only inside the records below (bans, reports)</td></tr>
+      <tr><td>Your IP address</td><td>Abuse prevention, rate limits and bans. We store only a one-way keyed hash, never the raw IP. If the bot check is on, your IP is sent to Cloudflare once to check you are human.</td><td>Hash: as long as a ban or report it belongs to. Rate-limit counters expire within 24 hours.</td></tr>
+      <tr><td>Your chat profile: note, gender, country, interests, preferences, safe mode</td><td>Matching, and showing your note, gender and country to the person you chat with (only what you chose to fill in)</td><td>Up to 6 hours after your last activity. Also saved in your own browser.</td></tr>
+      <tr><td>Messages</td><td>Delivered to the other person in real time. The last 60 messages of the chat you are in are kept briefly, so a chat can be reported and so you can catch up after your connection drops.</td><td>Deleted 5 minutes after the chat ends, unless the chat is reported</td></tr>
+      <tr><td>Reported chats</td><td>Moderation, appeals, and reporting to authorities where the law requires. A report holds the reason, any details the reporter wrote, the last messages of the chat, both people's note, gender and country, and the device ID and IP hash of both the reporter and the reported person.</td><td>30 days. A short record without any messages (reason, date, outcome) is kept for 180 days so that repeat offenders can be recognised. Longer only if the law or the authorities require it.</td></tr>
+      <tr><td>Bans and appeals</td><td>Enforcing the rules and reviewing appeals</td><td>Bans: as long as the ban lasts. Appeals: 30 days.</td></tr>
+      <tr><td>Private chat links</td><td>Letting one invited person join. The PIN is stored only as a keyed hash.</td><td>Until the chat ends, is cancelled, or 24 hours pass</td></tr>
+      <tr><td>Plus account (only if you sign in)</td><td>Giving you Plus. We keep an anonymous account number made from Google's user ID, the date it was created, and when Plus ends. We do not keep your name, email or photo.</td><td>Until you delete it (Plus window → Delete account)</td></tr>
+      <tr><td>Feedback and appeals you write</td><td>Improving the Service and handling appeals. Stored with your device ID and IP hash.</td><td>The latest 5,000 feedback messages are kept, and older ones are deleted automatically. Appeals: 30 days.</td></tr>
+      <tr><td>Statistics</td><td>Daily counts (chats, messages, reports, visitors). Visitors are counted in a form that cannot list individual devices.</td><td>About 13 months</td></tr>
+      <tr><td>Server logs</td><td>Keeping the Service running. Logs contain no IP addresses and no message text. The web server keeps no access log.</td><td>Short-term, rotated automatically</td></tr>
     </table>
-    <h2>Cookies & storage</h2>
-    <p>We do not use advertising or tracking cookies. Your browser stores your theme, sound and interest preferences, and a short-lived session token, in local/session storage. [If you enable Cloudflare Turnstile: Cloudflare processes data to tell humans from bots. See Cloudflare's privacy policy.]</p>
-    <h2>Legal bases (GDPR)</h2>
-    <p>Legitimate interests (operating a safe service, preventing abuse) and legal obligations (responding to lawful requests, reporting illegal content).</p>
-    <h2>Sharing</h2>
-    <p>We share data only with infrastructure providers that host the Service ([HOSTING PROVIDER], [CDN PROVIDER]) and with authorities where required by law.</p>
+
+    <h2>What we never do</h2>
+    <ul>
+      <li>We never store chat history, except the reported chats described above.</li>
+      <li>We never show ads or use advertising or tracking cookies or third-party analytics.</li>
+      <li>We never sell or rent your data, and we never use your messages to train AI.</li>
+      <li>We never ask for your name, phone number or email to chat.</li>
+    </ul>
+
+    <h2>Storage in your browser</h2>
+    <p>The Service stores these in your browser's local storage: your device ID, a short-lived session pass, your theme and sound choices, your note, interests and profile choices, that you confirmed you are 18+, and your Plus sign-in if you used it. It also keeps a seat token for the chat you are in, in session storage. We use no cookies for tracking. Clearing site data in your browser removes all of it.</p>
+
+    <h2>Who else processes data</h2>
+    <ul>
+      <li><b>Hosting:</b> {{HOSTING_PROVIDER}}. Our servers and database run there.</li>
+      <li><b>Cloudflare Turnstile</b> (if the bot check is on): it checks that you are human when you start. See Cloudflare's privacy policy.</li>
+      <li><b>Google</b> (only if you choose "Sign in with Google" for Plus): Google tells us your Google user ID. See Google's privacy policy.</li>
+      <li><b>Authorities:</b> we share the limited data we hold when the law requires it, for example to report child sexual abuse material or in answer to a lawful order.</li>
+    </ul>
+
+    <h2>Your consent and choices</h2>
+    <p>When you tick "I am 18+ and agree", you consent to the processing described here, which is needed to run the chat. You can withdraw your consent at any time by no longer using the Service and clearing site data in your browser. Data that must be kept for safety or by law, such as a report about you, is kept for the periods above even after you withdraw.</p>
+
     <h2>Your rights</h2>
-    <p>Depending on where you live (e.g. EU/UK GDPR, India DPDP Act, California CCPA) you may have rights to access, delete or object. Because we do not know who you are, we usually cannot link data to you; contact us and we will help where we can: [PRIVACY EMAIL].</p>
+    <p>Under India's Digital Personal Data Protection Act, 2023, and similar laws elsewhere (such as the EU and UK GDPR), you can ask us for a summary of your data, to correct it, or to erase it. You can also raise a grievance, and nominate someone to act for you. Because we do not know who you are, we usually cannot find your data from your name. Tell us the approximate date and time of a chat, or your device ID (we can show you how to find it), and we will help where we can. Write to our Grievance Officer: {{GRIEVANCE_OFFICER_NAME}}, {{GRIEVANCE_EMAIL}}. We reply within the time the law sets. If you are not satisfied, you can complain to the Data Protection Board of India.</p>
+
     <h2>Children</h2>
-    <p>The Service is for adults only. We do not knowingly process data of anyone under 18.</p>
+    <p>The Service is for adults (18+) only. We do not knowingly process data of anyone under 18. If we learn that someone under 18 used the Service, we end their access. We delete their data except what we must keep to protect children or to meet a legal duty.</p>
+
+    <h2>Security</h2>
+    <p>Connections are encrypted (HTTPS). IP addresses and PINs are stored only as keyed hashes. The moderator console is protected by a secret token. Data is kept in memory-backed storage that deletes it automatically when its time is up. No system is perfectly secure: if a breach affects your data, we will inform the Data Protection Board and affected users as the law requires.</p>
+
+    <h2>Changes</h2>
+    <p>We may update this policy. The date at the top shows the latest version. For important changes, we will show a notice on the site.</p>
   </main>
   <footer class="footer"><a href="/">Home</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/guidelines">Guidelines</a></footer>
 </body>

@@ -366,7 +366,15 @@ export function createApp({ cfg, store, log, publicDir, chat, isReady }: HttpDep
   app.use('/api/admin', admin);
 
   // ------------------------------------------------------------- static site
-  const pages = htmlPages(publicDir, cfg.NODE_ENV !== 'production');
+  const legal = {
+    OPERATOR_NAME: cfg.OPERATOR_NAME,
+    CONTACT_EMAIL: cfg.CONTACT_EMAIL,
+    GRIEVANCE_OFFICER_NAME: cfg.GRIEVANCE_OFFICER_NAME,
+    GRIEVANCE_EMAIL: cfg.GRIEVANCE_EMAIL,
+    LEGAL_CITY: cfg.LEGAL_CITY,
+    HOSTING_PROVIDER: cfg.HOSTING_PROVIDER,
+  };
+  const pages = htmlPages(publicDir, cfg.NODE_ENV !== 'production', legal);
   app.use(pages.middleware);
   app.use(
     express.static(publicDir, {

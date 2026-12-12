@@ -44,6 +44,21 @@ describe('http', () => {
     expect((await fetch(`${base}/metrics`, { headers: { 'x-forwarded-for': '1.2.3.4' } })).status).toBe(404);
   });
 
+  it('fills operator and grievance details into the legal pages, escaped', async () => {
+    const { port } = await boot({ OPERATOR_NAME: 'Test <Op>', GRIEVANCE_EMAIL: 'g@example.com', LEGAL_CITY: '' });
+    const base = `http://127.0.0.1:${port}`;
+    const terms = await (await fetch(`${base}/terms`)).text();
+    expect(terms).toContain('Test &#60;Op&#62;');
+    expect(terms).not.toContain('Test <Op>');
+    expect(terms).toContain('<a href="mailto:g@example.com">g@example.com</a>');
+    expect(terms).toContain('not published yet'); // empty LEGAL_CITY is flagged, not hidden
+    expect(terms).not.toMatch(/\{\{[A-Z_]+\}\}/);
+    const privacy = await (await fetch(`${base}/privacy`)).text();
+    expect(privacy).toContain('Test &#60;Op&#62;');
+    expect(privacy).toContain('Microsoft Azure');
+    expect(privacy).not.toMatch(/\{\{[A-Z_]+\}\}/);
+  });
+
   it('versions static assets so browsers never mix old and new code', async () => {
     const { port } = await boot();
     const base = `http://127.0.0.1:${port}`;

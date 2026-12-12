@@ -557,3 +557,15 @@ body.in-chat .chat { height: auto; flex: 1; }
 .btn-send:active:not(:disabled) { transform: scale(.92); }
 .btn-send:disabled { opacity: .35; box-shadow: none; cursor: default; }
 @media (max-width: 560px) { .btn-skip { min-width: 0; padding: 10px; } .btn-skip.confirm, .btn-skip.new { padding: 10px 14px; } }
+
+/* Legal pages: a contact detail the operator has not set yet. */
+.doc .unset { color: var(--danger); font-style: normal; }
+/* Phones: the privacy table becomes one card per row (three narrow columns were hard to read). */
+@media (max-width: 560px) {
+  .doc table, .doc tbody, .doc tr, .doc td { display: block; width: 100%; }
+  .doc tr:first-child { display: none; }
+  .doc tr { border: 1px solid var(--border); border-radius: 12px; padding: 4px 0; margin-bottom: 10px; background: var(--bg-2); }
+  .doc td { border: 0; padding: 4px 12px; }
+  .doc td:first-child { font-weight: 700; padding-top: 8px; }
+  .doc td:last-child { color: var(--muted); padding-bottom: 8px; }
+}

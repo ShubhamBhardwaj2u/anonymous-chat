@@ -66,6 +66,10 @@ export async function startServer(cfg: Config, port = cfg.PORT): Promise<Running
   const addr = http.address();
   const actualPort = typeof addr === 'object' && addr ? addr.port : port;
   log.info({ port: actualPort, node: chat.nodeId, env: cfg.NODE_ENV }, 'server listening');
+  if (cfg.NODE_ENV === 'production') {
+    const missing = (['OPERATOR_NAME', 'CONTACT_EMAIL', 'GRIEVANCE_OFFICER_NAME', 'GRIEVANCE_EMAIL', 'LEGAL_CITY'] as const).filter((k) => !cfg[k].trim());
+    if (missing.length) log.warn({ missing }, 'legal contact details are not set: the Terms and Privacy pages show "not published yet"');
+  }
 
   return {
     http,
